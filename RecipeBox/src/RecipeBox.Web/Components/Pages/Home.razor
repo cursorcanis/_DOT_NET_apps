@@ -1,0 +1,86 @@
+﻿@page "/"
+@attribute [StreamRendering]
+@inject RecipeService Recipes
+
+<PageTitle>RecipeBox — a .NET 11 showcase</PageTitle>
+
+@* Static server rendering with streaming: the page shell is sent at once and the stats stream
+   into the same response when the query finishes. No WebSocket and no WebAssembly. *@
+
+<section class="hero">
+    <h1>RecipeBox</h1>
+    <p>
+        A small recipe app built to show the current Microsoft stack in one place:
+        <strong>.NET 11 / C# 15</strong>, <strong>ASP.NET Core 11</strong> (Blazor + Minimal APIs on Kestrel),
+        <strong>EF Core 11</strong> and <strong>SQL Server 2025</strong> vectors and native JSON, all observable through <strong>Aspire</strong>.
+    </p>
+    <div class="d-flex gap-2 flex-wrap">
+        <a class="btn btn-dark" href="recipes">Browse recipes</a>
+        <a class="btn btn-outline-dark" href="recipes?q=garlic+tomato">Try a semantic search</a>
+        <a class="btn btn-outline-dark" href="stack">What's in the stack?</a>
+    </div>
+</section>
+
+<div class="stat-tiles">
+    @if (stats is null)
+    {
+        @for (var i = 0; i < 3; i++)
+        {
+            <div class="stat-tile loading"><div class="label">Loading…</div><div class="value">0</div></div>
+        }
+    }
+    else
+    {
+        <div class="stat-tile"><div class="label">Recipes</div><div class="value">@stats.RecipeCount</div></div>
+        <div class="stat-tile"><div class="label">Cuisines</div><div class="value">@stats.CuisineCount</div></div>
+        <div class="stat-tile"><div class="label">Avg. total time</div><div class="value">@(((int)Math.Round(stats.AverageTotalMinutes)).AsDuration)</div></div>
+    }
+</div>
+
+@if (stats is { TopTags.Count: > 0 })
+{
+    <h2 class="h5">Popular tags</h2>
+    <p class="text-muted small mb-2">Counted from inside the <code>json</code> column with <code>OPENJSON</code>; results cached by HybridCache.</p>
+    <div class="mb-4">
+        @foreach (var t in stats.TopTags)
+        {
+            <a class="chip" href="recipes?tag=@Uri.EscapeDataString(t.Tag)">@t.Tag <span class="text-muted">@t.Count</span></a>
+        }
+    </div>
+}
+
+<div class="row g-3">
+    <div class="col-md-4">
+        <div class="stat-tile h-100">
+            <h3 class="h6">Sign in to write</h3>
+            <p class="small text-muted mb-0">
+                Use the seeded account <code>@DatabaseInitializer.DemoEmail</code> / <code>@DatabaseInitializer.DemoPassword</code>,
+                or register and then add a <strong>passkey</strong> under <em>Account › Passkeys</em>.
+            </p>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="stat-tile h-100">
+            <h3 class="h6">Explore the API</h3>
+            <p class="small text-muted mb-0">
+                Interactive docs at <a href="scalar" target="_blank">/scalar</a>, generated from the
+                OpenAPI document at <a href="openapi/v1.json" target="_blank">/openapi/v1.json</a>.
+            </p>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="stat-tile h-100">
+            <h3 class="h6">Watch it live</h3>
+            <p class="small text-muted mb-0">
+                Open <a href="activity">Live activity</a> in a second tab, then view or edit recipes.
+                The same feed is available as Server-Sent Events at <code>/api/activity</code>.
+            </p>
+        </div>
+    </div>
+</div>
+
+@code {
+    private RecipeStats? stats;
+
+    protected override async Task OnInitializedAsync() => stats = await Recipes.GetStatsAsync();
+}

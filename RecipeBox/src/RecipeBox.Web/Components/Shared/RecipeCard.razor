@@ -1,0 +1,25 @@
+<a class="recipe-card" href="recipes/@Recipe.Id">
+    <div class="d-flex justify-content-between align-items-start gap-2">
+        <h3>@Recipe.Title</h3>
+        @if (Recipe.Match is { } match)
+        {
+            <span class="match" title="Cosine similarity from VECTOR_DISTANCE">@match.ToString("P0")</span>
+        }
+    </div>
+    <div class="summary">@Recipe.Summary</div>
+    <div class="meta">
+        <span>@Recipe.Cuisine</span>
+        <span>@Recipe.Difficulty</span>
+        <span>@Recipe.TotalMinutes.AsDuration</span>
+    </div>
+    <div>
+        @foreach (var tag in Recipe.Tags)
+        {
+            <span class="chip">@tag</span>
+        }
+    </div>
+</a>
+
+@code {
+    [Parameter, EditorRequired] public required RecipeSummaryDto Recipe { get; set; }
+}

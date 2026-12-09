@@ -1,0 +1,75 @@
+@page "/recipes"
+@attribute [StreamRendering]
+@inject RecipeService Recipes
+
+<PageTitle>Recipes · RecipeBox</PageTitle>
+
+@* Static SSR page. The search form is a plain GET form, so results are bookmarkable and work
+   without JavaScript; Blazor's enhanced navigation swaps in the new content without a reload. *@
+
+<h1>Recipes</h1>
+
+<form method="get" action="recipes" class="search-bar" data-enhance>
+    <input type="search" name="q" value="@Q" class="form-control" placeholder="Describe what you feel like… e.g. “spicy chickpea curry”" aria-label="Search" />
+    <select name="cuisine" class="form-select" style="max-width: 180px" aria-label="Cuisine">
+        <option value="">All cuisines</option>
+        @foreach (var c in cuisines)
+        {
+            <option value="@c" selected="@(c == Cuisine)">@c</option>
+        }
+    </select>
+    @if (!string.IsNullOrEmpty(Tag))
+    {
+        <input type="hidden" name="tag" value="@Tag" />
+    }
+    <button class="btn btn-dark" type="submit">Search</button>
+</form>
+
+<div class="mb-3">
+    @if (!string.IsNullOrEmpty(Tag))
+    {
+        <a class="chip active" href="@ClearTagUrl" title="Remove tag filter">#@Tag ✕</a>
+    }
+    @if (!string.IsNullOrWhiteSpace(Q))
+    {
+        <span class="text-muted small">
+            Ranked by <code>VECTOR_DISTANCE('cosine', …)</code> in SQL Server 2025. The % shows similarity.
+        </span>
+    }
+</div>
+
+@if (results is null)
+{
+    <p class="text-muted">Searching…</p>
+}
+else if (results.Count == 0)
+{
+    <p>No recipes match. <a href="recipes">Clear filters</a></p>
+}
+else
+{
+    <div class="recipe-grid">
+        @foreach (var r in results)
+        {
+            <RecipeCard Recipe="r" @key="r.Id" />
+        }
+    </div>
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "q")] public string? Q { get; set; }
+    [SupplyParameterFromQuery] public string? Tag { get; set; }
+    [SupplyParameterFromQuery] public string? Cuisine { get; set; }
+
+    private IReadOnlyList<RecipeSummaryDto>? results;
+    private IReadOnlyList<string> cuisines = [];
+
+    private string ClearTagUrl => $"recipes?q={Uri.EscapeDataString(Q ?? "")}&cuisine={Uri.EscapeDataString(Cuisine ?? "")}";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        results = null;
+        cuisines = await Recipes.GetCuisinesAsync();
+        results = await Recipes.SearchAsync(new RecipeQuery(Q, Tag, Cuisine));
+    }
+}

@@ -1,0 +1,54 @@
+@page "/stack"
+
+<PageTitle>The stack · RecipeBox</PageTitle>
+
+<h1>What's in the stack</h1>
+<p class="text-muted">Each row names a feature and where to find it in the source and in the running app.</p>
+
+<h2 class="h5 mt-4">Language: C# 15 / C# 14</h2>
+<table class="table table-sm stack-table">
+    <tbody>
+        <tr><td>Union types (C# 15)</td><td><code>Domain/Outcomes.cs</code>. <code>SaveOutcome</code> / <code>DeleteOutcome</code> are matched with exhaustive <code>switch</code>es (no <code>_</code> arm) in <code>RecipeEndpoints.ToHttp</code> and <code>Edit.razor</code>.</td></tr>
+        <tr><td>Collection expression arguments (C# 15)</td><td><code>[with(capacity: n)]</code> in <code>Search/HashingEmbeddingGenerator.cs</code>.</td></tr>
+        <tr><td>Extension members (C# 14)</td><td>Extension <em>properties</em> such as <code>recipe.TotalMinutes</code>, <code>minutes.AsDuration</code> and <code>user.UserId</code> in <code>Domain/RecipeExtensions.cs</code> and <code>RecipeEndpoints.cs</code>.</td></tr>
+        <tr><td><code>field</code> keyword (C# 14)</td><td>Trimming setters on <code>Recipe.Title/Summary/Cuisine</code>.</td></tr>
+    </tbody>
+</table>
+
+<h2 class="h5 mt-4">ASP.NET Core 11 on Kestrel</h2>
+<table class="table table-sm stack-table">
+    <tbody>
+        <tr><td>Blazor static SSR + streaming</td><td><a href="">Home</a> and <a href="recipes">Recipes</a>: <code>[StreamRendering]</code>, <code>[SupplyParameterFromQuery]</code>, enhanced navigation.</td></tr>
+        <tr><td>Blazor Interactive Server</td><td><a href="recipes/new">Recipe editor</a> and <a href="activity">Live activity</a> (SignalR circuit, <code>RendererInfo.IsInteractive</code>).</td></tr>
+        <tr><td>Declarative persistent state</td><td><code>[PersistentState]</code> in <code>Edit.razor</code>: data loaded during prerender is reused once the page is interactive.</td></tr>
+        <tr><td>Nested form validation</td><td><code>[ValidatableType]</code> + <code>AddValidation()</code> validate each ingredient row.</td></tr>
+        <tr><td>Not Found handling</td><td><code>NavigationManager.NotFound()</code> + <code>Router NotFoundPage</code>. Try <a href="recipes/99999">/recipes/99999</a>.</td></tr>
+        <tr><td>Identity with passkeys</td><td>WebAuthn passkeys (Identity schema v3). Sign in and open <em>Account › Passkeys</em>.</td></tr>
+        <tr><td>Minimal API validation</td><td>The same DataAnnotations reject bad <code>POST /api/recipes</code> bodies with a 400 <code>ValidationProblem</code>.</td></tr>
+        <tr><td>Server-Sent Events</td><td><code>TypedResults.ServerSentEvents</code> at <code>/api/activity</code>.</td></tr>
+        <tr><td>OpenAPI + Scalar</td><td>Built-in document generation at <a href="openapi/v1.json" target="_blank">/openapi/v1.json</a>; interactive UI at <a href="scalar" target="_blank">/scalar</a>.</td></tr>
+        <tr><td>HybridCache</td><td>Stats and "more like this" results, invalidated by tag on every write.</td></tr>
+        <tr><td>Static asset delivery</td><td><code>MapStaticAssets()</code>: build-time compression and fingerprinted URLs.</td></tr>
+    </tbody>
+</table>
+
+<h2 class="h5 mt-4">EF Core 11 on SQL Server 2025</h2>
+<table class="table table-sm stack-table">
+    <tbody>
+        <tr><td>Native <code>vector</code> type</td><td><code>Recipe.Embedding</code> → <code>vector(256)</code>; ranked with <code>EF.Functions.VectorDistance</code> → <code>VECTOR_DISTANCE('cosine', …)</code>.</td></tr>
+        <tr><td>Native <code>json</code> type</td><td>Complex collection <code>Ingredients</code> (<code>ComplexCollection(...).ToJson()</code>) plus primitive collections <code>Steps</code>/<code>Tags</code>; compatibility level 170.</td></tr>
+        <tr><td>JSON querying</td><td>Tag filter (<code>Tags.Contains</code> → <code>OPENJSON</code>) and tag counts via <code>Database.SqlQuery&lt;T&gt;</code>.</td></tr>
+        <tr><td>Named query filters</td><td><code>HasQueryFilter("SoftDelete", …)</code>; the trash endpoint turns off just that filter with <code>IgnoreQueryFilters(["SoftDelete"])</code>.</td></tr>
+        <tr><td>LINQ <code>LeftJoin</code></td><td>Recipe → author in <code>RecipeService.GetAsync</code>.</td></tr>
+        <tr><td><code>ExecuteUpdateAsync</code> with a statement lambda</td><td>Atomic view counter and soft delete with no entity tracking.</td></tr>
+        <tr><td>Embeddings abstraction</td><td><code>IEmbeddingGenerator</code> (Microsoft.Extensions.AI) with an offline feature-hashing implementation; replace it with a real model in one line.</td></tr>
+    </tbody>
+</table>
+
+<h2 class="h5 mt-4">Aspire 17</h2>
+<table class="table table-sm stack-table">
+    <tbody>
+        <tr><td>AppHost</td><td><code>src/RecipeBox.AppHost</code> starts the web app and the dashboard, and injects the LocalDB connection string.</td></tr>
+        <tr><td>Service defaults</td><td>OpenTelemetry traces/metrics/logs (including SQL commands), health checks at <code>/health</code> and <code>/alive</code>, HTTP resilience.</td></tr>
+    </tbody>
+</table>

@@ -1,0 +1,251 @@
+@page "/recipes/new"
+@page "/recipes/{Id:int}/edit"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inject RecipeService Recipes
+@inject NavigationManager Nav
+
+<PageTitle>@(IsNew ? "New recipe" : "Edit recipe") · RecipeBox</PageTitle>
+
+@* Interactive Server component. It is prerendered first, then becomes interactive over a
+   SignalR circuit. [PersistentState] carries the loaded form across that hand-off, so the
+   database is queried once, not twice. *@
+
+<h1>@(IsNew ? "New recipe" : "Edit recipe")</h1>
+
+@if (Forbidden)
+{
+    <div class="alert alert-warning">You can only edit recipes you created.</div>
+}
+else if (Input is null || editContext is null)
+{
+    <p class="text-muted">Loading…</p>
+}
+else
+{
+    <EditForm EditContext="editContext" OnSubmit="SaveAsync" FormName="recipe-editor">
+        @* With AddValidation() + [ValidatableType], DataAnnotationsValidator also validates the
+           nested IngredientInput objects, so each ingredient row gets its own messages. *@
+        <DataAnnotationsValidator />
+
+        @if (error is not null)
+        {
+            <div class="alert alert-danger">@error</div>
+        }
+
+        <div class="row g-3">
+            <div class="col-md-8">
+                <label class="form-label">Title</label>
+                <InputText class="form-control" @bind-Value="Input.Title" />
+                <ValidationMessage For="() => Input.Title" />
+            </div>
+            <div class="col-md-4">
+                <label class="form-label">Cuisine</label>
+                <InputText class="form-control" @bind-Value="Input.Cuisine" list="cuisine-options" />
+                <datalist id="cuisine-options">
+                    @foreach (var c in cuisines) { <option value="@c"></option> }
+                </datalist>
+                <ValidationMessage For="() => Input.Cuisine" />
+            </div>
+            <div class="col-12">
+                <label class="form-label">Summary</label>
+                <InputTextArea class="form-control" rows="2" @bind-Value="Input.Summary" />
+                <ValidationMessage For="() => Input.Summary" />
+            </div>
+            <div class="col-6 col-md-3">
+                <label class="form-label">Difficulty</label>
+                <InputSelect class="form-select" @bind-Value="Input.Difficulty">
+                    @foreach (var d in Enum.GetValues<Difficulty>()) { <option value="@d">@d</option> }
+                </InputSelect>
+            </div>
+            <div class="col-6 col-md-3">
+                <label class="form-label">Prep (min)</label>
+                <InputNumber class="form-control" @bind-Value="Input.PrepMinutes" />
+                <ValidationMessage For="() => Input.PrepMinutes" />
+            </div>
+            <div class="col-6 col-md-3">
+                <label class="form-label">Cook (min)</label>
+                <InputNumber class="form-control" @bind-Value="Input.CookMinutes" />
+                <ValidationMessage For="() => Input.CookMinutes" />
+            </div>
+            <div class="col-6 col-md-3">
+                <label class="form-label">Servings</label>
+                <InputNumber class="form-control" @bind-Value="Input.Servings" />
+                <ValidationMessage For="() => Input.Servings" />
+            </div>
+        </div>
+
+        <h2 class="h5 mt-4">Ingredients</h2>
+        @foreach (var ingredient in Input.Ingredients)
+        {
+            <div class="ingredient-row" @key="ingredient">
+                <div>
+                    <InputText class="form-control" placeholder="Ingredient" @bind-Value="ingredient.Name" />
+                    <ValidationMessage For="() => ingredient.Name" />
+                </div>
+                <div>
+                    <InputNumber class="form-control" placeholder="Qty" @bind-Value="ingredient.Quantity" />
+                    <ValidationMessage For="() => ingredient.Quantity" />
+                </div>
+                <InputText class="form-control" placeholder="Unit" @bind-Value="ingredient.Unit" />
+                <button type="button" class="btn btn-outline-secondary" title="Remove ingredient"
+                        @onclick="() => Input.Ingredients.Remove(ingredient)">✕</button>
+            </div>
+        }
+        <ValidationMessage For="() => Input.Ingredients" />
+        <button type="button" class="btn btn-sm btn-outline-dark" @onclick="() => Input.Ingredients.Add(new())">+ Add ingredient</button>
+
+        <h2 class="h5 mt-4">Method</h2>
+        <label class="form-label small text-muted">One step per line</label>
+        <textarea class="form-control" rows="6" @bind="stepsText"></textarea>
+        <ValidationMessage For="() => Input.Steps" />
+
+        <h2 class="h5 mt-4">Tags</h2>
+        <input class="form-control" placeholder="comma, separated, tags" @bind="tagsText" />
+        <ValidationMessage For="() => Input.Tags" />
+
+        <div class="d-flex gap-2 mt-4 align-items-center">
+            <button type="submit" class="btn btn-dark" disabled="@busy">@(busy ? "Saving…" : "Save recipe")</button>
+            <a class="btn btn-link" href="@(IsNew ? "recipes" : $"recipes/{Id}")">Cancel</a>
+
+            @if (!IsNew)
+            {
+                <span class="ms-auto">
+                    @if (confirmDelete)
+                    {
+                        <span class="me-2 small">Move this recipe to trash?</span>
+                        <button type="button" class="btn btn-danger btn-sm" @onclick="DeleteAsync">Yes, delete</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => confirmDelete = false">No</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-outline-danger btn-sm" @onclick="() => confirmDelete = true">Delete…</button>
+                    }
+                </span>
+            }
+        </div>
+    </EditForm>
+}
+
+@code {
+    [Parameter] public int? Id { get; set; }
+    [CascadingParameter] private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    // .NET 10 declarative persistent component state: serialized during prerender and
+    // restored when the circuit starts, so OnInitializedAsync doesn't load the recipe again.
+    [PersistentState] public RecipeInput? Input { get; set; }
+    [PersistentState] public bool Forbidden { get; set; }
+
+    private EditContext? editContext;
+    private IReadOnlyList<string> cuisines = [];
+    private string stepsText = "";
+    private string tagsText = "";
+    private string? error;
+    private bool busy, confirmDelete;
+
+    private bool IsNew => Id is null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        cuisines = await Recipes.GetCuisinesAsync();
+
+        if (Input is null && !Forbidden)
+        {
+            if (IsNew)
+            {
+                Input = new RecipeInput { Ingredients = [new(), new()] };
+            }
+            else
+            {
+                var existing = await Recipes.GetAsync(Id!.Value);
+                if (existing is null)
+                {
+                    Nav.NotFound();
+                    return;
+                }
+                if (existing.AuthorId != await CurrentUserIdAsync())
+                {
+                    Forbidden = true;
+                    return;
+                }
+                Input = ToInput(existing);
+            }
+        }
+
+        if (Input is not null)
+        {
+            stepsText = string.Join('\n', Input.Steps);
+            tagsText = string.Join(", ", Input.Tags);
+            editContext = new EditContext(Input);
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (Input is null || editContext is null) return;
+
+        // Fold the free-text fields back into the model before validating it.
+        Input.Steps = [.. stepsText.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+        Input.Tags = [.. tagsText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+        if (!await editContext.ValidateAsync()) return;   // .NET 11: async validation
+
+        busy = true;
+        error = null;
+        try
+        {
+            var userId = await CurrentUserIdAsync();
+            var outcome = IsNew
+                ? await Recipes.CreateAsync(Input, userId)
+                : await Recipes.UpdateAsync(Id!.Value, Input, userId);
+
+            // Exhaustive switch over the C# 15 union: no default branch is needed.
+            error = outcome switch
+            {
+                Saved saved => Navigate($"recipes/{saved.Recipe.Id}"),
+                DuplicateTitle d => $"A recipe called “{d.Title}” already exists. Pick another title.",
+                NotOwner => "You can only edit recipes you created.",
+                RecipeNotFound => "This recipe no longer exists.",
+            };
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        var outcome = await Recipes.DeleteAsync(Id!.Value, await CurrentUserIdAsync());
+        error = outcome switch
+        {
+            Deleted => Navigate("recipes"),
+            NotOwner => "You can only delete recipes you created.",
+            RecipeNotFound => "This recipe no longer exists.",
+        };
+        confirmDelete = false;
+    }
+
+    private string? Navigate(string url)
+    {
+        Nav.NavigateTo(url);
+        return null;
+    }
+
+    private async Task<string> CurrentUserIdAsync() =>
+        (await AuthenticationState).User.FindFirstValue(ClaimTypes.NameIdentifier)
+        ?? throw new InvalidOperationException("Not signed in.");
+
+    private static RecipeInput ToInput(RecipeDto r) => new()
+    {
+        Title = r.Title,
+        Summary = r.Summary,
+        Cuisine = r.Cuisine,
+        Difficulty = r.Difficulty,
+        PrepMinutes = r.PrepMinutes,
+        CookMinutes = r.CookMinutes,
+        Servings = r.Servings,
+        Ingredients = [.. r.Ingredients.Select(i => new IngredientInput { Name = i.Name, Quantity = i.Quantity, Unit = i.Unit })],
+        Steps = [.. r.Steps],
+        Tags = [.. r.Tags],
+    };
+}

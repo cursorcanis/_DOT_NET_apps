@@ -1,0 +1,98 @@
+@page "/recipes/{Id:int}"
+@inject RecipeService Recipes
+@inject NavigationManager Nav
+
+@if (recipe is not null)
+{
+    <PageTitle>@recipe.Title · RecipeBox</PageTitle>
+
+    <article class="recipe-detail">
+        <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+            <div>
+                <a href="recipes" class="small text-muted">← All recipes</a>
+                <h1 class="mt-1">@recipe.Title</h1>
+            </div>
+            <AuthorizeView>
+                @if (context.User.FindFirstValue(ClaimTypes.NameIdentifier) == recipe.AuthorId)
+                {
+                    <a class="btn btn-outline-dark" href="recipes/@recipe.Id/edit">Edit</a>
+                }
+            </AuthorizeView>
+        </div>
+
+        <p class="lead">@recipe.Summary</p>
+
+        <div class="facts">
+            <span>Cuisine <strong>@recipe.Cuisine</strong></span>
+            <span>Difficulty <strong>@recipe.Difficulty</strong></span>
+            <span>Prep <strong>@recipe.PrepMinutes.AsDuration</strong></span>
+            <span>Cook <strong>@recipe.CookMinutes.AsDuration</strong></span>
+            <span>Serves <strong>@recipe.Servings</strong></span>
+            <span>Views <strong>@recipe.ViewCount</strong></span>
+        </div>
+
+        <div class="mb-3">
+            @foreach (var tag in recipe.Tags)
+            {
+                <a class="chip" href="recipes?tag=@Uri.EscapeDataString(tag)">#@tag</a>
+            }
+        </div>
+
+        <div class="row g-4">
+            <div class="col-md-5">
+                <h2 class="h5">Ingredients</h2>
+                <ul>
+                    @foreach (var ingredient in recipe.Ingredients)
+                    {
+                        <li>@ingredient.Display</li>
+                    }
+                </ul>
+            </div>
+            <div class="col-md-7">
+                <h2 class="h5">Method</h2>
+                <ol>
+                    @foreach (var step in recipe.Steps)
+                    {
+                        <li>@step</li>
+                    }
+                </ol>
+            </div>
+        </div>
+
+        <p class="small text-muted mt-3">
+            By @(recipe.AuthorName ?? "unknown") · updated @recipe.UpdatedAt.ToLocalTime().ToString("g")
+        </p>
+    </article>
+
+    @if (similar.Count > 0)
+    {
+        <h2 class="h5 mt-4">More like this</h2>
+        <p class="small text-muted">Nearest neighbours of this recipe's embedding (SQL Server <code>vector(256)</code>), cached with HybridCache.</p>
+        <div class="recipe-grid">
+            @foreach (var r in similar)
+            {
+                <RecipeCard Recipe="r" @key="r.Id" />
+            }
+        </div>
+    }
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    private RecipeDto? recipe;
+    private IReadOnlyList<RecipeSummaryDto> similar = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Recipes.RecordViewAsync(Id);
+        recipe = await Recipes.GetAsync(Id);
+        if (recipe is null)
+        {
+            // .NET 10+: render the Router's NotFoundPage and return a real 404 status code.
+            Nav.NotFound();
+            return;
+        }
+        similar = await Recipes.SimilarAsync(Id);
+    }
+}

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Aspire 17 AppHost: a plain console project + Aspire.Hosting packages (the old
+       Aspire.AppHost.Sdk is obsolete, ASPIRE012). The dashboard/orchestrator come from the Aspire CLI. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UserSecretsId>recipebox-apphost-6b1f0d2e</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" />
+  </ItemGroup>
+
+</Project>

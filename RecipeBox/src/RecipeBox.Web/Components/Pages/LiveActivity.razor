@@ -1,0 +1,83 @@
+@page "/activity"
+@rendermode InteractiveServer
+@implements IDisposable
+@inject ActivityFeed Feed
+
+<PageTitle>Live activity · RecipeBox</PageTitle>
+
+<h1>
+    @if (RendererInfo.IsInteractive)
+    {
+        <span class="pulse" title="Live"></span>
+    }
+    Live activity
+</h1>
+<p class="text-muted">
+    Pushed over this page's SignalR circuit as it happens. Open a recipe in another tab and watch it appear.
+    The same stream is available to any HTTP client as Server-Sent Events:
+    <code>curl -N @(Nav.BaseUri)api/activity</code>
+</p>
+
+@if (items.Count == 0)
+{
+    <p class="text-muted">Nothing yet. Go view or edit a recipe.</p>
+}
+else
+{
+    <ul class="activity-list">
+        @foreach (var a in items)
+        {
+            <li @key="a">
+                <span class="kind kind-@a.Kind">@a.Kind</span>
+                @if (a.Kind == ActivityKind.Deleted)
+                {
+                    <span>@a.Title</span>
+                }
+                else
+                {
+                    <a href="recipes/@a.RecipeId">@a.Title</a>
+                }
+                <span class="text-muted small ms-auto">@(a.User ?? "anonymous") · @a.At.ToLocalTime().ToString("T")</span>
+            </li>
+        }
+    </ul>
+}
+
+@code {
+    [Inject] private NavigationManager Nav { get; set; } = default!;
+
+    private readonly CancellationTokenSource cts = new();
+    private List<RecipeActivity> items = [];
+
+    protected override void OnInitialized()
+    {
+        items = [.. Feed.Recent];
+
+        // RendererInfo (.NET 9+): subscribe only once the component is actually interactive,
+        // not during the static prerender pass.
+        if (RendererInfo.IsInteractive)
+        {
+            _ = ListenAsync();
+        }
+    }
+
+    private async Task ListenAsync()
+    {
+        try
+        {
+            await foreach (var activity in Feed.SubscribeAsync(cts.Token))
+            {
+                items.Insert(0, activity);
+                if (items.Count > 50) items.RemoveAt(items.Count - 1);
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    public void Dispose()
+    {
+        cts.Cancel();
+        cts.Dispose();
+    }
+}
