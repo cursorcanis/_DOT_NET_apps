@@ -6,6 +6,39 @@ verified by compiling and running on the dev machine (2026-12-09); trust it over
 
 ---
 
+## 0. Resume here (session paused 2026-12-09, evening; continue 2026-12-10)
+
+**Where things stand:** RecipeBox is complete and pushed (`main` @ "Add RecipeBox: .NET 11 / C# 15 full-stack showcase").
+The build has 0 warnings and `dotnet test` passes 27/27. No uncommitted code changes.
+
+**What was in progress:** a design-grilling session (skills: `grilling` and `domain-modeling`, run together as `/grill-with-docs`). It
+works in rounds: each round asks every question whose prerequisites are settled, with a recommended answer, then waits.
+Nothing has been decided or written yet. **No `GLOSSARY.md` or ADRs exist.** Round 1 was asked and is **awaiting the owner's answers**:
+
+- **Q1: What are we grilling?** (a) the RecipeBox domain as built (sharpen terms such as Recipe, Author, Tag, Cuisine,
+  Trash and Match; pressure-test rules such as who can edit, what a duplicate title is, and what delete means); (b) a next feature for RecipeBox (§9);
+  (c) a new app in this repo. *Recommended:* (a) first, then a feature.
+- **Q2: Where do the glossary and ADRs live?** The repo will hold several unrelated apps. *Recommended:* one context per app:
+  a root `GLOSSARY-MAP.md` listing apps, plus `RecipeBox/GLOSSARY.md` and `RecipeBox/docs/adr/`, with repo-wide ADRs in the root `docs/adr/`.
+  If accepted, update `docs/agents/domain.md` (it currently describes a single context at the repo root).
+
+**To resume:** re-ask round 1 (or take the owner's answers), then compute the next round. Rules for the session:
+- Write a glossary term into `GLOSSARY.md` as soon as it's resolved: no implementation details, and use the "_Avoid_" synonyms format.
+- Offer an ADR only when the decision is hard to reverse, would surprise a reader, and came from a real trade-off.
+- Look facts up in the code yourself; put only decisions to the owner.
+- Don't implement anything until the owner confirms a shared understanding.
+
+Likely round-2 topics after (a), as seeds rather than decisions:
+- Is "Author" the same as "User"?
+- Can a recipe have several authors, or be forked or copied?
+- Should "Cuisine" be free text or a fixed list?
+- Do tags have a canonical form, and should "veggie" merge into "vegetarian"?
+- Does "Delete" mean trash (restorable) or gone? Is there a purge or retention period?
+- Is a "View" counted per page load, as now, or per person?
+- Are titles unique globally, as now, or per author?
+
+---
+
 ## 1. Goal
 
 A showcase app highlighting the **latest free Microsoft stack**, runnable locally with no cloud and no Docker:
