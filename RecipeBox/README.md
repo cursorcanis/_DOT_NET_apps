@@ -52,4 +52,8 @@ On first start the app creates the `RecipeBox` database in LocalDB, applies migr
 dotnet test          # 27 tests: unit + integration against a throwaway LocalDB database
 ```
 
+## Learn the code
+
+[docs/RecipeBox-Code-Walkthrough.pdf](docs/RecipeBox-Code-Walkthrough.pdf) (also [.docx](docs/RecipeBox-Code-Walkthrough.docx) and [.txt](docs/RecipeBox-Code-Walkthrough.txt)) explains every integration block by block and flags each newly available feature with the release that introduced it.
+
 See [HANDOFF.md](HANDOFF.md) for architecture, conventions and known gotchas.

@@ -90,7 +90,10 @@ RecipeBox/
 │     ├─ Recipes/                    # RecipeService (all reads/writes), RecipeEndpoints (Minimal API), Contracts (DTOs/inputs), ActivityFeed
 │     ├─ Search/                     # HashingEmbeddingGenerator (offline IEmbeddingGenerator)
 │     └─ Components/                 # Blazor: Pages/{Home,Stack,LiveActivity,Recipes/{Index,Details,Edit}}, Shared/RecipeCard, Account/ (Identity template)
-└─ tests/RecipeBox.Tests/            # xunit v3: unit tests + WebApplicationFactory integration tests on real LocalDB
+├─ tests/RecipeBox.Tests/            # xunit v3: unit tests + WebApplicationFactory integration tests on real LocalDB
+└─ docs/
+   ├─ RecipeBox-Code-Walkthrough.{pdf,docx,txt}   # block-by-block guide + new-feature index (generated)
+   └─ _build/                        # generator: content.mjs (text), build-docs.mjs (docx/txt), export-pdf.ps1 (Word → pdf)
 ```
 
 ## 5. Architecture and key decisions
@@ -173,6 +176,10 @@ To reset the database: `sqlcmd -S "(localdb)\MSSQLLocalDB" -Q "DROP DATABASE Rec
   because classes share a database.
 - Git: the repo root is `_NET_test_apps` → https://github.com/cursorcanis/_DOT_NET_apps (branch `main`). Several apps may live
   side by side, and this one is in `RecipeBox/`. The owner wants finished work committed and pushed to `main`.
+- **The code walkthrough is generated.** Edit `docs/_build/content.mjs`, never the .docx/.pdf/.txt. Code excerpts are read from source by anchor text,
+  so after changing code run `cd docs/_build && npm install && node build-docs.mjs && pwsh ./export-pdf.ps1` (needs Microsoft Word for the PDF).
+  A missing anchor fails the build: update the anchor in content.mjs, and the explanation if the code's meaning changed.
+  Word's COM server crashes on `Repaginate()`/`ComputeStatistics()` for this document; the export script avoids them.
 - Agent-skill config (issue tracker = GitHub Issues, triage labels) is in the repo root `CLAUDE.md` and `docs/agents/`.
 
 ## 9. Suggested next steps

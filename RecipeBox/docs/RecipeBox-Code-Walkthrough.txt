@@ -1,0 +1,2134 @@
+RECIPEBOX — CODE WALKTHROUGH & NEW-FEATURE GUIDE
+================================================
+
+.NET 11 · C# 15 · ASP.NET Core 11 · EF Core 11 · SQL Server 2025 · Aspire 17
+
+Written for developers who know C# and ASP.NET Core basics but have not yet used the newest
+releases.
+Generated 2026-12-10 from the source in RecipeBox/.
+
+CONTENTS
+--------
+  1. How to read this guide
+  2. Architecture at a glance
+  3. Solution and build configuration
+  4. Aspire: orchestration and service defaults
+  5. Program.cs — the composition root
+  6. The domain model
+  7. Data layer: EF Core 11 on SQL Server 2025
+  8. Search: embeddings and vector similarity
+  9. The Recipes feature
+  10. Blazor UI
+  11. Identity and passkeys
+  12. Tests
+  13. Index of new features used
+  14. Running and regenerating
+
+
+
+####################################################################################################
+1. HOW TO READ THIS GUIDE
+####################################################################################################
+
+RecipeBox is a small recipe application whose real purpose is to exercise the newest free Microsoft
+stack end to end on one machine. This guide walks through the code project by project and block by
+block. Each code block is copied verbatim from the source (file name and line numbers are given
+above it), its own comments are kept, and an explanation follows it.
+
+Whenever a block uses a feature that is new in a recent release, a highlighted NEW callout names the
+feature and the release that introduced it. Section 13 collects every one of those features into a
+single index.
+
+Layer                 | Version used              | Role in the app
+----------------------+---------------------------+----------------------------------------------
+Language              | C# 15                     | Union types, collection-expression arguments;
+                      |                           | plus C# 14 extension members and the `field`
+                      |                           | keyword
+Runtime / SDK         | .NET 11 (SDK 11.0.101)    | Target framework `net11.0` for every project
+Web framework         | ASP.NET Core 11 on        | Blazor pages and a Minimal API in one process
+                      | Kestrel                   |
+Data access           | EF Core 11.0.1            | ORM, migrations, LINQ to SQL translation
+Database              | SQL Server 2025 Express   | Native `vector` and `json` column types
+                      | LocalDB                   |
+Orchestration         | Aspire 17.0.1             | AppHost, dashboard, OpenTelemetry
+AI abstraction        | Microsoft.Extensions.AI   | `IEmbeddingGenerator` for embeddings
+                      | 11.1.0                    |
+Tests                 | xunit v3 on               | Unit and integration tests against real
+                      | Microsoft.Testing.Platform | LocalDB
+
+Note: Version labels in the NEW callouts give the release where a feature first became available
+(for example “.NET 10”). The app targets .NET 11, so it can use everything from earlier releases
+too.
+
+
+
+####################################################################################################
+2. ARCHITECTURE AT A GLANCE
+####################################################################################################
+
+Everything runs in one ASP.NET Core process hosted by Kestrel, the cross-platform web server built
+into .NET. A request takes one of two front doors, and both converge on the same service:
+
+  ┌─ Request flow
+  │ Browser ──► Kestrel ──┬─► Blazor components (HTML pages, SignalR for interactive ones)
+  │                       │                     │
+  │                       └─► Minimal API (/api/*, JSON, SSE)
+  │                                             │
+  │                                             ▼
+  │                                    RecipeService  ◄── HybridCache, ActivityFeed,
+  │                                             │          IEmbeddingGenerator
+  │                                             ▼
+  │                          EF Core 11 (DbContext per operation)
+  │                                             │
+  │                                             ▼
+  │                  SQL Server 2025 LocalDB  (vector(256) + json columns)
+  │ 
+  │ Aspire AppHost ──► starts the web app, injects the connection string,
+  │                    and receives its OpenTelemetry (traces, logs, metrics)
+  └─
+
+Project                       | Kind               | Responsibility
+------------------------------+--------------------+---------------------------------------------
+src/RecipeBox.AppHost         | Aspire AppHost     | Starts the web app and the Aspire dashboard;
+                              | (console exe)      | supplies configuration
+src/RecipeBox.ServiceDefaults | Class library      | Shared OpenTelemetry, health-check and
+                              |                    | resilience setup
+src/RecipeBox.Web             | ASP.NET Core web   | Blazor UI, Minimal API, EF Core, Identity,
+                              | app                | domain and services
+tests/RecipeBox.Tests         | xunit v3 test exe  | Unit tests and in-memory-server integration
+                              |                    | tests
+
+Inside RecipeBox.Web the folders follow the request flow: `Components/` (Blazor UI), `Recipes/`
+(service, API endpoints, DTOs, live feed), `Domain/` (entity, value object, union outcomes), `Data/`
+(DbContext, migrations, seeding) and `Search/` (embedding generator).
+
+
+
+####################################################################################################
+3. SOLUTION AND BUILD CONFIGURATION
+####################################################################################################
+
+Four small files at the solution root configure every project at once. They are worth reading first
+because they explain why the individual project files are so short.
+
+
+3.1 global.json — SDK pin and test runner
+=========================================
+
+  ┌─ global.json  ·  lines 1–9
+  │    1  {
+  │    2    "sdk": {
+  │    3      "version": "11.0.101",
+  │    4      "rollForward": "latestFeature"
+  │    5    },
+  │    6    "test": {
+  │    7      "runner": "Microsoft.Testing.Platform"
+  │    8    }
+  │    9  }
+  └─
+
+  - `sdk.version` pins the .NET SDK to 11.0.101; `rollForward: latestFeature` allows newer
+    patch/feature bands of SDK 11 but never a different major version.
+  - `test.runner` switches `dotnet test` to Microsoft.Testing.Platform (MTP). Without this, the .NET
+    10+ SDK refuses to run the xunit v3 tests through the legacy VSTest path.
+
+  >> [NEW · .NET 10 SDK] The `test` section in global.json selects the new `dotnet test` experience
+     built on Microsoft.Testing.Platform.
+
+
+3.2 Directory.Build.props — shared compiler settings
+====================================================
+
+  ┌─ Directory.Build.props  ·  lines 1–11
+  │    1  <Project>
+  │    2    <!-- Shared settings for every project in the solution. -->
+  │    3    <PropertyGroup>
+  │    4      <TargetFramework>net11.0</TargetFramework>
+  │    5      <!-- C# 15 ships with .NET 11; pinned explicitly so the showcase never silently drifts. -->
+  │    6      <LangVersion>15</LangVersion>
+  │    7      <Nullable>enable</Nullable>
+  │    8      <ImplicitUsings>enable</ImplicitUsings>
+  │    9      <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  │   10      <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  │   11    </PropertyGroup>
+  └─
+
+  - MSBuild imports this file automatically into every project below the folder, so no project
+    repeats these settings.
+  - `LangVersion 15` pins C# 15 explicitly; the showcase depends on C# 15 syntax (unions), so an
+    accidental downgrade fails the build loudly.
+  - `ManagePackageVersionsCentrally` turns on Central Package Management (next section).
+
+
+3.3 Directory.Packages.props — Central Package Management
+=========================================================
+
+  ┌─ Directory.Packages.props  ·  lines 1–32
+  │    1  <Project>
+  │    2    <!-- Central Package Management: every package version lives here, once. -->
+  │    3    <ItemGroup Label="ASP.NET Core / EF Core 11">
+  │    4      <PackageVersion Include="Microsoft.AspNetCore.Diagnostics.EntityFrameworkCore" Version="11.0.1" />
+  │    5      <PackageVersion Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="11.0.1" />
+  │    6      <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" />
+  │    7      <PackageVersion Include="Microsoft.EntityFrameworkCore.SqlServer" Version="11.0.1" />
+  │    8      <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.1" />
+  │    9      <PackageVersion Include="Microsoft.EntityFrameworkCore.Tools" Version="11.0.1" />
+  │   10      <PackageVersion Include="Microsoft.Data.SqlClient.Extensions.Azure" Version="1.0.0" />
+  │   11      <PackageVersion Include="Microsoft.Extensions.Caching.Hybrid" Version="11.1.0" />
+  │   12      <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="11.1.0" />
+  │   13      <PackageVersion Include="Scalar.AspNetCore" Version="3.4.4" />
+  │   14    </ItemGroup>
+  │   15    <ItemGroup Label="Aspire 17 / OpenTelemetry">
+  │   16      <PackageVersion Include="Aspire.Hosting.AppHost" Version="17.0.1" />
+  │   17      <PackageVersion Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
+  │   18      <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="11.1.0" />
+  │   19      <PackageVersion Include="Microsoft.Extensions.ServiceDiscovery" Version="11.1.0" />
+  │   20      <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
+  │   21      <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
+  │   22      <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
+  │   23      <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
+  │   24      <PackageVersion Include="OpenTelemetry.Instrumentation.Runtime" Version="1.21.0" />
+  │   25      <PackageVersion Include="OpenTelemetry.Instrumentation.SqlClient" Version="1.21.0" />
+  │   26    </ItemGroup>
+  │   27    <ItemGroup Label="Testing">
+  │   28      <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="11.0.1" />
+  │   29      <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+  │   30      <PackageVersion Include="xunit.v3" Version="4.0.4" />
+  │   31      <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
+  │   32    </ItemGroup>
+  └─
+
+  - Every NuGet version lives here, once. Project files then write `<PackageReference Include="..."
+    />` with no `Version` attribute.
+  - Groups are labelled by layer, so upgrading “all of EF Core” or “all of Aspire” is a one-place
+    edit.
+
+
+3.4 RecipeBox.slnx — the XML solution format
+============================================
+
+  ┌─ RecipeBox.slnx  ·  lines 1–14
+  │    1  <Solution>
+  │    2    <Folder Name="/src/">
+  │    3      <Project Path="src/RecipeBox.AppHost/RecipeBox.AppHost.csproj" />
+  │    4      <Project Path="src/RecipeBox.ServiceDefaults/RecipeBox.ServiceDefaults.csproj" />
+  │    5      <Project Path="src/RecipeBox.Web/RecipeBox.Web.csproj" />
+  │    6    </Folder>
+  │    7    <Folder Name="/tests/">
+  │    8      <Project Path="tests/RecipeBox.Tests/RecipeBox.Tests.csproj" />
+  │    9    </Folder>
+  │   10    <Folder Name="/Solution Items/">
+  │   11      <File Path="Directory.Build.props" />
+  │   12      <File Path="Directory.Packages.props" />
+  │   13      <File Path="global.json" />
+  │   14    </Folder>
+  └─
+
+`.slnx` replaces the old GUID-heavy `.sln` format with readable XML. Folders group projects; `File`
+entries show loose files in the IDE.
+
+  >> [NEW · .NET 9 SDK (9.0.200)] The `.slnx` solution format; `dotnet new sln` creates it by
+     default in .NET 10+.
+
+
+
+####################################################################################################
+4. ASPIRE: ORCHESTRATION AND SERVICE DEFAULTS
+####################################################################################################
+
+Aspire is Microsoft's stack for running and observing multi-part .NET apps locally. The AppHost
+describes the pieces of the app in C#; `dotnet run` on it starts every piece plus a dashboard that
+shows logs, traces and metrics. ServiceDefaults is a library each service calls to opt into the same
+telemetry and health conventions.
+
+
+4.1 The AppHost project file
+============================
+
+  ┌─ src/RecipeBox.AppHost/RecipeBox.AppHost.csproj  ·  lines 1–13
+  │    1  <Project Sdk="Microsoft.NET.Sdk">
+  │    2  
+  │    3    <!-- Aspire 17 AppHost: a plain console project + Aspire.Hosting packages (the old
+  │    4         Aspire.AppHost.Sdk is obsolete, ASPIRE012). The dashboard/orchestrator come from the Aspire CLI. -->
+  │    5    <PropertyGroup>
+  │    6      <OutputType>Exe</OutputType>
+  │    7      <UserSecretsId>recipebox-apphost-6b1f0d2e</UserSecretsId>
+  │    8    </PropertyGroup>
+  │    9  
+  │   10    <ItemGroup>
+  │   11      <PackageReference Include="Aspire.Hosting.AppHost" />
+  │   12      <PackageReference Include="Aspire.Hosting.Dotnet" />
+  │   13    </ItemGroup>
+  └─
+
+  - Aspire 17 AppHosts are plain `Microsoft.NET.Sdk` console apps. The older `Aspire.AppHost.Sdk` is
+    obsolete (build warning ASPIRE012).
+  - `Aspire.Hosting.AppHost` provides the builder API; `Aspire.Hosting.Dotnet` provides
+    `AddDotnetProject`.
+  - There is deliberately no ProjectReference to the web app: the AppHost refers to it by path (next
+    block).
+
+  >> [NEW · Aspire 17] AppHost as a plain SDK project, with .NET projects added by file path through
+     `AddDotnetProject` instead of the generated `Projects.*` types.
+
+
+4.2 AppHost.cs — describing the app
+===================================
+
+  ┌─ src/RecipeBox.AppHost/AppHost.cs  ·  lines 1–15
+  │    1  // Aspire AppHost: one command starts the web app *and* the Aspire dashboard
+  │    2  // (structured logs, distributed traces incl. SQL commands, metrics, health).
+  │    3  var builder = DistributedApplication.CreateBuilder(args);
+  │    4  
+  │    5  // SQL Server 2025 LocalDB runs on the host — no Docker required. The connection string
+  │    6  // lives in this project's appsettings.json under ConnectionStrings:recipebox and is
+  │    7  // injected into the web app as ConnectionStrings__recipebox.
+  │    8  var database = builder.AddConnectionString("recipebox");
+  │    9  
+  │   10  // Aspire 17: projects are added by path (AddDotnetProject) instead of the generated Projects.* types.
+  │   11  builder.AddDotnetProject("web", "../RecipeBox.Web/RecipeBox.Web.csproj")
+  │   12      .WithReference(database)
+  │   13      .WithExternalHttpEndpoints();
+  │   14  
+  │   15  builder.Build().Run();
+  └─
+
+  - `AddConnectionString("recipebox")` declares a resource whose value comes from the AppHost's
+    configuration (`appsettings.json` → `ConnectionStrings:recipebox`). LocalDB runs on the host, so
+    no container is needed.
+  - `AddDotnetProject("web", path)` registers the web app as a resource called `web`.
+  - `.WithReference(database)` injects the connection string into the web process as the environment
+    variable `ConnectionStrings__recipebox`, which ASP.NET Core configuration reads as
+    `ConnectionStrings:recipebox`.
+  - `.WithExternalHttpEndpoints()` marks the app's HTTP endpoints as reachable from outside, so the
+    dashboard links to them.
+
+
+4.3 ServiceDefaults — AddServiceDefaults
+========================================
+
+  ┌─ src/RecipeBox.ServiceDefaults/Extensions.cs  ·  lines 22–34
+  │   22  public static TBuilder AddServiceDefaults<TBuilder>(this TBuilder builder) where TBuilder : IHostApplicationBuilder
+  │   23  {
+  │   24      builder.ConfigureOpenTelemetry();
+  │   25      builder.AddDefaultHealthChecks();
+  │   26  
+  │   27      builder.Services.AddServiceDiscovery();
+  │   28      builder.Services.ConfigureHttpClientDefaults(http =>
+  │   29      {
+  │   30          http.AddStandardResilienceHandler();
+  │   31          http.AddServiceDiscovery();
+  │   32      });
+  │   33  
+  │   34      return builder;
+  └─
+
+  - A generic extension on `IHostApplicationBuilder`, so it works for web apps and worker services
+    alike.
+  - `AddServiceDiscovery` lets HTTP clients resolve logical names (such as `http://web`) to real
+    addresses supplied by Aspire.
+  - `AddStandardResilienceHandler` gives every `HttpClient` retries, timeouts and a circuit breaker
+    by default.
+
+
+4.4 ServiceDefaults — OpenTelemetry
+===================================
+
+  ┌─ src/RecipeBox.ServiceDefaults/Extensions.cs  ·  lines 45–64
+  │   45  builder.Services.AddOpenTelemetry()
+  │   46      .WithMetrics(metrics => metrics
+  │   47          .AddAspNetCoreInstrumentation()
+  │   48          .AddHttpClientInstrumentation()
+  │   49          .AddRuntimeInstrumentation()
+  │   50          .AddMeter("RecipeBox"))
+  │   51      .WithTracing(tracing => tracing
+  │   52          .AddSource(builder.Environment.ApplicationName)
+  │   53          .AddSource("RecipeBox")
+  │   54          .AddAspNetCoreInstrumentation(o =>
+  │   55              // Keep health probes out of the trace view.
+  │   56              o.Filter = ctx => !ctx.Request.Path.StartsWithSegments(HealthEndpointPath)
+  │   57                             && !ctx.Request.Path.StartsWithSegments(AlivenessEndpointPath))
+  │   58          .AddHttpClientInstrumentation()
+  │   59          .AddSqlClientInstrumentation());
+  │   60  
+  │   61  // The AppHost injects OTEL_EXPORTER_OTLP_ENDPOINT; outside Aspire nothing is exported.
+  │   62  if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
+  │   63  {
+  │   64      builder.Services.AddOpenTelemetry().UseOtlpExporter();
+  └─
+
+  - Metrics: ASP.NET Core request metrics, HttpClient metrics, .NET runtime metrics (GC, thread
+    pool) and the app's own `RecipeBox` meter.
+  - Tracing: incoming requests, outgoing HTTP, SQL commands (via SqlClient instrumentation) and the
+    custom `RecipeBox` ActivitySource used by RecipeService. Health-probe requests are filtered out
+    to keep traces readable.
+  - `UseOtlpExporter()` is only enabled when the AppHost has provided `OTEL_EXPORTER_OTLP_ENDPOINT`;
+    run standalone, the app exports nothing and pays no cost.
+
+
+4.5 ServiceDefaults — health endpoints
+======================================
+
+  ┌─ src/RecipeBox.ServiceDefaults/Extensions.cs  ·  lines 77–88
+  │   77  public static WebApplication MapDefaultEndpoints(this WebApplication app)
+  │   78  {
+  │   79      // Health endpoints are only exposed in development; see https://aka.ms/dotnet/aspire/healthchecks.
+  │   80      if (app.Environment.IsDevelopment())
+  │   81      {
+  │   82          app.MapHealthChecks(HealthEndpointPath);
+  │   83          app.MapHealthChecks(AlivenessEndpointPath, new HealthCheckOptions
+  │   84          {
+  │   85              Predicate = r => r.Tags.Contains("live")
+  │   86          });
+  │   87      }
+  │   88      return app;
+  └─
+
+`/health` runs every registered check; `/alive` runs only checks tagged `live`. They are mapped in
+Development only, because health details can leak information in production.
+
+
+
+####################################################################################################
+5. PROGRAM.CS — THE COMPOSITION ROOT
+####################################################################################################
+
+`Program.cs` in RecipeBox.Web wires every integration together. It uses top-level statements: the
+first half registers services in the dependency-injection container, the second half builds the HTTP
+pipeline.
+
+
+5.1 Builder and Aspire defaults
+===============================
+
+  ┌─ src/RecipeBox.Web/Program.cs  ·  lines 13–16
+  │   13  var builder = WebApplication.CreateBuilder(args);
+  │   14  
+  │   15  // Aspire service defaults: OpenTelemetry, health checks, resilience, service discovery.
+  │   16  builder.AddServiceDefaults();
+  └─
+
+`CreateBuilder` sets up Kestrel, configuration (appsettings, environment variables, user secrets)
+and logging. `AddServiceDefaults()` is the method from section 4.3.
+
+
+5.2 Blazor
+==========
+
+  ┌─ src/RecipeBox.Web/Program.cs  ·  lines 18–20
+  │   18  // ---- Blazor ------------------------------------------------------------------------------------
+  │   19  builder.Services.AddRazorComponents()
+  │   20      .AddInteractiveServerComponents();
+  └─
+
+`AddRazorComponents` enables Blazor components rendered on the server as plain HTML (static SSR).
+`AddInteractiveServerComponents` additionally allows chosen components to become interactive over a
+SignalR WebSocket connection (a “circuit”).
+
+
+5.3 Authentication
+==================
+
+  ┌─ src/RecipeBox.Web/Program.cs  ·  lines 22–33
+  │   22  // ---- Identity (cookie auth + passkeys/WebAuthn, schema v3) -------------------------------------
+  │   23  builder.Services.AddCascadingAuthenticationState();
+  │   24  builder.Services.AddScoped<IdentityRedirectManager>();
+  │   25  builder.Services.AddScoped<AuthenticationStateProvider, IdentityRevalidatingAuthenticationStateProvider>();
+  │   26  
+  │   27  builder.Services.AddAuthentication(options =>
+  │   28      {
+  │   29          options.DefaultScheme = IdentityConstants.ApplicationScheme;
+  │   30          options.DefaultSignInScheme = IdentityConstants.ExternalScheme;
+  │   31      })
+  │   32      .AddIdentityCookies();
+  │   33  builder.Services.AddAuthorization();
+  └─
+
+  - `AddCascadingAuthenticationState` makes the signed-in user available to every Blazor component
+    (used by `<AuthorizeView>` and the editor).
+  - `IdentityRevalidatingAuthenticationStateProvider` periodically re-checks the user's security
+    stamp for long-lived interactive circuits.
+  - `AddIdentityCookies` registers the cookie schemes ASP.NET Core Identity uses for sign-in.
+
+
+5.4 EF Core on SQL Server 2025
+==============================
+
+  ┌─ src/RecipeBox.Web/Program.cs  ·  lines 35–46
+  │   35  // ---- EF Core 11 on SQL Server 2025 -------------------------------------------------------------
+  │   36  // "recipebox" is supplied by the Aspire AppHost (ConnectionStrings__recipebox) or appsettings.json.
+  │   37  var connectionString = builder.Configuration.GetConnectionString("recipebox")
+  │   38      ?? throw new InvalidOperationException("Connection string 'recipebox' not found.");
+  │   39  
+  │   40  // A factory for Blazor circuits and services; it also registers ApplicationDbContext as scoped for Identity.
+  │   41  builder.Services.AddDbContextFactory<ApplicationDbContext>(options =>
+  │   42      options.UseSqlServer(connectionString, sql => sql
+  │   43          // Level 170 = SQL Server 2025: lets EF use the native `json` type and other 2025 features.
+  │   44          .UseCompatibilityLevel(170)
+  │   45          .EnableRetryOnFailure()));
+  │   46  builder.Services.AddDatabaseDeveloperPageExceptionFilter();
+  └─
+
+  - The connection string is required: the app fails fast with a clear message rather than at the
+    first query.
+  - `AddDbContextFactory` registers `IDbContextFactory<ApplicationDbContext>`. Services create one
+    short-lived context per operation, which is the safe pattern for Blazor Server where a circuit
+    lives for minutes or hours. It also registers the context as scoped, which Identity needs.
+  - `UseCompatibilityLevel(170)` tells EF Core it is talking to SQL Server 2025. At level 170 EF
+    maps JSON data to the native `json` column type instead of `nvarchar(max)`.
+  - `EnableRetryOnFailure` retries transient SQL errors (for example while LocalDB is still
+    starting).
+
+  >> [NEW · EF Core 10 + SQL Server 2025] Compatibility level 170 unlocks the native `json` data
+     type in EF's SQL generation and migrations.
+
+
+5.5 ASP.NET Core Identity with passkeys
+=======================================
+
+  ┌─ src/RecipeBox.Web/Program.cs  ·  lines 48–57
+  │   48  builder.Services.AddIdentityCore<ApplicationUser>(options =>
+  │   49      {
+  │   50          options.SignIn.RequireConfirmedAccount = true;
+  │   51          options.Stores.SchemaVersion = IdentitySchemaVersions.Version3;   // includes passkey storage
+  │   52      })
+  │   53      .AddEntityFrameworkStores<ApplicationDbContext>()
+  │   54      .AddSignInManager()
+  │   55      .AddDefaultTokenProviders();
+  │   56  
+  │   57  builder.Services.AddSingleton<IEmailSender<ApplicationUser>, IdentityNoOpEmailSender>();
+  └─
+
+  - `RequireConfirmedAccount` means new registrations must confirm their email. In development the
+    no-op email sender shows the confirmation link on screen instead of sending mail.
+  - `IdentitySchemaVersions.Version3` is the Identity database schema that includes a table for
+    passkeys (WebAuthn credentials such as Windows Hello or a phone).
+
+  >> [NEW · .NET 10] Passkey (WebAuthn) sign-in built into ASP.NET Core Identity and the Blazor
+     template, stored via Identity schema version 3.
+
+
+5.6 Application services
+========================
+
+  ┌─ src/RecipeBox.Web/Program.cs  ·  lines 59–64
+  │   59  // ---- App services ------------------------------------------------------------------------------
+  │   60  builder.Services.AddHybridCache();                // L1 in-memory, plus L2 when an IDistributedCache is registered
+  │   61  builder.Services.AddSingleton(TimeProvider.System);
+  │   62  builder.Services.AddSingleton<ActivityFeed>();
+  │   63  builder.Services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>, HashingEmbeddingGenerator>();
+  │   64  builder.Services.AddScoped<RecipeService>();
+  └─
+
+  - HybridCache is a two-level cache: in-process memory (L1), plus an optional distributed cache
+    such as Redis (L2) if one is registered. It also prevents a “cache stampede”: concurrent callers
+    for the same key share one factory call.
+  - TimeProvider abstracts the clock so tests could substitute a fake time source.
+  - ActivityFeed is a singleton because all users share one live feed.
+  - IEmbeddingGenerator is the Microsoft.Extensions.AI abstraction. Swapping the offline hashing
+    generator for a real model (Ollama, Azure OpenAI) is a change to this one line.
+
+  >> [NEW · .NET 9] `HybridCache` (Microsoft.Extensions.Caching.Hybrid): stampede protection,
+     tag-based invalidation and optional L2 in one API.
+
+  >> [NEW · .NET 8] `TimeProvider` as the standard abstraction for time.
+
+
+5.7 Minimal API plumbing
+========================
+
+  ┌─ src/RecipeBox.Web/Program.cs  ·  lines 66–78
+  │   66  // ---- Minimal API plumbing ----------------------------------------------------------------------
+  │   67  builder.Services.AddValidation();                 // source-generated DataAnnotations validation for endpoints + Blazor
+  │   68  builder.Services.AddProblemDetails();
+  │   69  builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+  │   70  builder.Services.AddOpenApi(options =>
+  │   71  {
+  │   72      options.AddDocumentTransformer((doc, _, _) =>
+  │   73      {
+  │   74          doc.Info.Title = "RecipeBox API";
+  │   75          doc.Info.Description = "ASP.NET Core 11 Minimal API backed by EF Core 11 and SQL Server 2025 vectors.";
+  │   76          return Task.CompletedTask;
+  │   77      });
+  │   78  });
+  └─
+
+  - `AddValidation()` turns on built-in validation: a source generator finds the types used as
+    endpoint parameters and validates their DataAnnotations (`[Required]`, `[Range]`…) before the
+    handler runs, returning a 400 ValidationProblem on failure. Blazor forms use the same
+    registration for nested validation.
+  - `AddProblemDetails()` produces RFC 9457 `application/problem+json` error bodies.
+  - `JsonStringEnumConverter` serializes enums such as `Difficulty` as "Easy" rather than 0.
+  - `AddOpenApi` enables the built-in OpenAPI document generator; the document transformer sets the
+    title and description.
+
+  >> [NEW · .NET 10] Built-in Minimal API validation via `AddValidation()` and a source generator,
+     with no third-party library.
+
+  >> [NEW · .NET 9] Built-in OpenAPI document generation (Microsoft.AspNetCore.OpenApi), replacing
+     Swashbuckle in the templates. In ASP.NET Core 11 the generated document declares OpenAPI 3.2.
+
+
+5.8 Startup tasks and middleware
+================================
+
+  ┌─ src/RecipeBox.Web/Program.cs  ·  lines 80–99
+  │   80  var app = builder.Build();
+  │   81  
+  │   82  await DatabaseInitializer.InitializeAsync(app.Services);
+  │   83  
+  │   84  if (app.Environment.IsDevelopment())
+  │   85  {
+  │   86      app.UseMigrationsEndPoint();
+  │   87  }
+  │   88  else
+  │   89  {
+  │   90      app.UseExceptionHandler("/Error", createScopeForErrors: true);
+  │   91      app.UseHsts();
+  │   92  }
+  │   93  // Pages get the Blazor "Not Found" page; API calls get RFC 9457 problem+json bodies instead
+  │   94  // (re-executing a PUT/DELETE against a page would otherwise turn a 403/404 into a 405).
+  │   95  static bool IsApi(HttpContext ctx) => ctx.Request.Path.StartsWithSegments("/api");
+  │   96  app.UseWhen(IsApi, api => api.UseStatusCodePages());
+  │   97  app.UseWhen(ctx => !IsApi(ctx), pages => pages.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true));
+  │   98  app.UseHttpsRedirection();
+  │   99  app.UseAntiforgery();
+  └─
+
+  - `DatabaseInitializer.InitializeAsync` runs before the app accepts requests: migrate, seed,
+    backfill embeddings (section 7.3).
+  - The two `UseWhen` branches split error handling: API calls get problem+json bodies, page
+    requests are re-executed against the Blazor `/not-found` page. Without the split, re-executing a
+    failed PUT against a page turned a 403 into a misleading 405.
+  - `UseAntiforgery` validates the anti-forgery token on form posts (Blazor forms include it
+    automatically).
+
+
+5.9 Endpoint mapping
+====================
+
+  ┌─ src/RecipeBox.Web/Program.cs  ·  lines 101–116
+  │  101  app.MapStaticAssets();
+  │  102  
+  │  103  app.MapOpenApi();                                  // /openapi/v1.json (OpenAPI 3.2 by default in ASP.NET Core 11)
+  │  104  app.MapScalarApiReference();                       // /scalar — interactive API explorer
+  │  105  app.MapRecipeApi();
+  │  106  app.MapDefaultEndpoints();                         // /health, /alive
+  │  107  
+  │  108  app.MapRazorComponents<App>()
+  │  109      .AddInteractiveServerRenderMode();
+  │  110  
+  │  111  app.MapAdditionalIdentityEndpoints();
+  │  112  
+  │  113  app.Run();
+  │  114  
+  │  115  /// <summary>Exposed for WebApplicationFactory in the integration tests.</summary>
+  │  116  public partial class Program;
+  └─
+
+  - `MapStaticAssets` serves files from wwwroot with build-time compression (gzip/brotli) and
+    content-hash fingerprinting for long-lived caching.
+  - `MapOpenApi` serves `/openapi/v1.json`; `MapScalarApiReference` serves the interactive Scalar
+    explorer at `/scalar`.
+  - `MapRecipeApi` is the app's own extension method (section 9.4). `MapRazorComponents<App>` maps
+    every Blazor page.
+  - `public partial class Program;` makes the implicit Program class visible to the test project's
+    `WebApplicationFactory<Program>`.
+
+  >> [NEW · .NET 9] `MapStaticAssets()` with build-time compression and fingerprinted URLs.
+
+
+
+####################################################################################################
+6. THE DOMAIN MODEL
+####################################################################################################
+
+
+6.1 The Recipe entity and the `field` keyword
+=============================================
+
+  ┌─ src/RecipeBox.Web/Domain/Recipe.cs  ·  lines 16–41
+  │   16  public class Recipe
+  │   17  {
+  │   18      public const int EmbeddingDimensions = 256;
+  │   19  
+  │   20      public int Id { get; set; }
+  │   21  
+  │   22      // C# 14 `field` keyword: normalise input without declaring a backing field by hand.
+  │   23      public required string Title
+  │   24      {
+  │   25          get;
+  │   26          set => field = value.Trim();
+  │   27      }
+  │   28  
+  │   29      public string Summary
+  │   30      {
+  │   31          get;
+  │   32          set => field = value.Trim();
+  │   33      } = "";
+  │   34  
+  │   35      public string Cuisine
+  │   36      {
+  │   37          get;
+  │   38          set => field = value.Trim();
+  │   39      } = "";
+  │   40  
+  │   41      public Difficulty Difficulty { get; set; }
+  └─
+
+  - `required` (C# 11) forces every `new Recipe { … }` to set `Title`.
+  - Inside the `set` accessor, `field` refers to the compiler-generated backing field. The property
+    trims input on every assignment without a hand-written private field.
+
+  >> [NEW · C# 14] The `field` keyword: property accessors can reference the auto-generated backing
+     field.
+
+
+6.2 Storage-shaped properties
+=============================
+
+  ┌─ src/RecipeBox.Web/Domain/Recipe.cs  ·  lines 46–56
+  │   46  public List<Ingredient> Ingredients { get; set; } = [];
+  │   47  public List<string> Steps { get; set; } = [];
+  │   48  public List<string> Tags { get; set; } = [];
+  │   49  
+  │   50  public SqlVector<float>? Embedding { get; set; }
+  │   51  
+  │   52  public string? AuthorId { get; set; }
+  │   53  public int ViewCount { get; set; }
+  │   54  public bool IsDeleted { get; set; }
+  │   55  public DateTimeOffset CreatedAt { get; set; }
+  │   56  public DateTimeOffset UpdatedAt { get; set; }
+  └─
+
+  - `Ingredients`, `Steps` and `Tags` become JSON columns (configured in section 7.1).
+  - `Embedding` is a `SqlVector<float>?`, the SqlClient type for SQL Server's `vector`. Note that
+    `SqlVector<T>` is a struct, so the property is a nullable value type.
+  - `IsDeleted` implements soft delete; `ViewCount` is incremented atomically in SQL (section 9.2).
+
+
+6.3 The Ingredient value object
+===============================
+
+  ┌─ src/RecipeBox.Web/Domain/Recipe.cs  ·  lines 60–65
+  │   60  public sealed record Ingredient
+  │   61  {
+  │   62      public required string Name { get; init; }
+  │   63      public decimal? Quantity { get; init; }
+  │   64      public string? Unit { get; init; }
+  │   65  }
+  └─
+
+A record with `init` setters: immutable after creation and compared by value. EF Core maps it as a
+complex type: it has no identity or table of its own and lives inside its recipe's JSON column.
+
+
+6.4 Extension members
+=====================
+
+  ┌─ src/RecipeBox.Web/Domain/RecipeExtensions.cs  ·  lines 11–23
+  │   11  extension(Recipe recipe)
+  │   12  {
+  │   13      public int TotalMinutes => recipe.PrepMinutes + recipe.CookMinutes;
+  │   14  
+  │   15      /// <summary>The text that represents a recipe for semantic search.</summary>
+  │   16      public string EmbeddingText =>
+  │   17          string.Join('\n',
+  │   18              recipe.Title, recipe.Title,            // title counts double
+  │   19              recipe.Summary,
+  │   20              recipe.Cuisine,
+  │   21              string.Join(' ', recipe.Tags),
+  │   22              string.Join(' ', recipe.Ingredients.Select(i => i.Name)));
+  │   23  }
+  └─
+
+  ┌─ src/RecipeBox.Web/Domain/RecipeExtensions.cs  ·  lines 38–47
+  │   38  extension(int minutes)
+  │   39  {
+  │   40      /// <summary>"1 h 15 min" style formatting.</summary>
+  │   41      public string AsDuration => minutes switch
+  │   42      {
+  │   43          <= 0 => "—",
+  │   44          < 60 => $"{minutes} min",
+  │   45          _ when minutes % 60 == 0 => $"{minutes / 60} h",
+  │   46          _ => $"{minutes / 60} h {minutes % 60} min",
+  │   47      };
+  └─
+
+  - An `extension(Recipe recipe) { … }` block declares members that appear on `Recipe` as if defined
+    there. These are extension properties: they're used as `recipe.TotalMinutes` and
+    `recipe.EmbeddingText`, with no parentheses.
+  - The same works on built-in types: `75.AsDuration` returns "1 h 15 min". The switch uses
+    relational patterns (`<= 0`, `< 60`).
+  - These run in memory only; EF Core cannot translate them to SQL, so queries spell out
+    `PrepMinutes + CookMinutes` explicitly.
+
+  >> [NEW · C# 14] Extension members: extension properties (and static extension members) declared
+     in `extension(...)` blocks.
+
+
+6.5 Union types for outcomes
+============================
+
+  ┌─ src/RecipeBox.Web/Domain/Outcomes.cs  ·  lines 9–17
+  │    9  public sealed record Saved(RecipeDto Recipe);
+  │   10  public sealed record Deleted(int Id);
+  │   11  public sealed record RecipeNotFound(int Id);
+  │   12  public sealed record DuplicateTitle(string Title);
+  │   13  public sealed record NotOwner(int Id);
+  │   14  
+  │   15  public union SaveOutcome(Saved, RecipeNotFound, DuplicateTitle, NotOwner);
+  │   16  
+  │   17  public union DeleteOutcome(Deleted, RecipeNotFound, NotOwner);
+  └─
+
+  - `public union SaveOutcome(Saved, RecipeNotFound, DuplicateTitle, NotOwner);` declares a type
+    whose value is exactly one of the listed case types.
+  - Each case converts implicitly: a method returning `SaveOutcome` can simply `return new
+    DuplicateTitle(title);`.
+  - A `switch` over a union is exhaustive: the compiler knows every case, so no `_ =>` default arm
+    is needed. If someone adds a fifth case, every switch that does not handle it stops compiling.
+    That is the reason to use unions here instead of exceptions or a status enum.
+  - The same case type (`RecipeNotFound`) can belong to several unions.
+
+  >> [NEW · C# 15] Union types: `union Name(CaseA, CaseB, …)`, with implicit case conversions and
+     exhaustive pattern matching.
+
+
+
+####################################################################################################
+7. DATA LAYER: EF CORE 11 ON SQL SERVER 2025
+####################################################################################################
+
+
+7.1 ApplicationDbContext — the mapping
+======================================
+
+  ┌─ src/RecipeBox.Web/Data/ApplicationDbContext.cs  ·  lines 11–43
+  │   11  public const string SoftDeleteFilter = "SoftDelete";
+  │   12  
+  │   13  public DbSet<Recipe> Recipes => Set<Recipe>();
+  │   14  
+  │   15  protected override void OnModelCreating(ModelBuilder builder)
+  │   16  {
+  │   17      base.OnModelCreating(builder);
+  │   18  
+  │   19      builder.Entity<Recipe>(recipe =>
+  │   20      {
+  │   21          recipe.Property(r => r.Title).HasMaxLength(120);
+  │   22          recipe.Property(r => r.Summary).HasMaxLength(500);
+  │   23          recipe.Property(r => r.Cuisine).HasMaxLength(40);
+  │   24          recipe.Property(r => r.Difficulty).HasConversion<string>().HasMaxLength(10);
+  │   25          recipe.Property(r => r.AuthorId).HasMaxLength(450);
+  │   26  
+  │   27          // Titles are unique among live recipes; a soft-deleted title can be reused.
+  │   28          recipe.HasIndex(r => r.Title).IsUnique().HasFilter("[IsDeleted] = 0");
+  │   29          recipe.HasIndex(r => r.Cuisine);
+  │   30  
+  │   31          // EF Core 10+ complex collection mapped to a single JSON document per row.
+  │   32          // At compatibility level 170 (SQL Server 2025) EF uses the native `json` type.
+  │   33          recipe.ComplexCollection(r => r.Ingredients, ingredient =>
+  │   34          {
+  │   35              ingredient.ToJson();
+  │   36          });
+  │   37  
+  │   38          // SQL Server 2025 native vector type; EF Core maps SqlVector<float> to it.
+  │   39          recipe.Property(r => r.Embedding).HasColumnType($"vector({Recipe.EmbeddingDimensions})");
+  │   40  
+  │   41          // EF Core 10 named query filter. Callers can turn off this filter by name, and
+  │   42          // any other filter added later stays on.
+  │   43          recipe.HasQueryFilter(SoftDeleteFilter, r => !r.IsDeleted);
+  └─
+
+  - The context inherits `IdentityDbContext<ApplicationUser>`, so Identity tables and app tables
+    share one database and one migration history.
+  - `HasIndex(r => r.Title).IsUnique().HasFilter("[IsDeleted] = 0")` creates a filtered unique
+    index: titles must be unique only among live recipes, so a title in the trash can be reused.
+  - `ComplexCollection(r => r.Ingredients, … ToJson())` stores the whole list of Ingredient value
+    objects as one JSON document per row.
+  - `HasColumnType("vector(256)")` maps the embedding to SQL Server's native vector type with 256
+    dimensions.
+  - `HasQueryFilter(SoftDeleteFilter, r => !r.IsDeleted)` adds a named global filter: every query
+    silently excludes deleted rows, and code can switch off this one filter by name while keeping
+    any others.
+
+  >> [NEW · EF Core 10] Complex types mapped to JSON, including collections of complex types
+     (`ComplexCollection(...).ToJson()`).
+
+  >> [NEW · EF Core 10] Named query filters: several filters per entity, each one disabled
+     individually by name.
+
+  >> [NEW · SQL Server 2025] Native `vector(n)` data type, supported by EF Core through
+     `SqlVector<float>`.
+
+
+7.2 The generated migration
+===========================
+
+  ┌─ src/RecipeBox.Web/Data/Migrations/20261209223009_InitialCreate.cs  ·  lines 55–79
+  │   55  name: "Recipes",
+  │   56  columns: table => new
+  │   57  {
+  │   58      Id = table.Column<int>(type: "int", nullable: false)
+  │   59          .Annotation("SqlServer:Identity", "1, 1"),
+  │   60      Title = table.Column<string>(type: "nvarchar(120)", maxLength: 120, nullable: false),
+  │   61      Summary = table.Column<string>(type: "nvarchar(500)", maxLength: 500, nullable: false),
+  │   62      Cuisine = table.Column<string>(type: "nvarchar(40)", maxLength: 40, nullable: false),
+  │   63      Difficulty = table.Column<string>(type: "nvarchar(10)", maxLength: 10, nullable: false),
+  │   64      PrepMinutes = table.Column<int>(type: "int", nullable: false),
+  │   65      CookMinutes = table.Column<int>(type: "int", nullable: false),
+  │   66      Servings = table.Column<int>(type: "int", nullable: false),
+  │   67      Steps = table.Column<string>(type: "json", nullable: false),
+  │   68      Tags = table.Column<string>(type: "json", nullable: false),
+  │   69      Embedding = table.Column<SqlVector<float>>(type: "vector(256)", nullable: true),
+  │   70      AuthorId = table.Column<string>(type: "nvarchar(450)", maxLength: 450, nullable: true),
+  │   71      ViewCount = table.Column<int>(type: "int", nullable: false),
+  │   72      IsDeleted = table.Column<bool>(type: "bit", nullable: false),
+  │   73      CreatedAt = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: false),
+  │   74      UpdatedAt = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: false),
+  │   75      Ingredients = table.Column<string>(type: "json", nullable: false)
+  │   76  },
+  │   77  constraints: table =>
+  │   78  {
+  │   79      table.PrimaryKey("PK_Recipes", x => x.Id);
+  └─
+
+This excerpt from the EF-generated migration shows the result of the mapping: `Steps`, `Tags` and
+`Ingredients` are `json` columns (not `nvarchar(max)`), and `Embedding` is `vector(256)`. Migrations
+are created with `dotnet ef migrations add <Name> -p src/RecipeBox.Web -o Data/Migrations`, using
+the repo-local `dotnet-ef` tool.
+
+  >> [NEW · SQL Server 2025] Native `json` data type: stored in a binary-optimized format and
+     validated on write.
+
+
+7.3 DatabaseInitializer — migrate, seed, backfill
+=================================================
+
+  ┌─ src/RecipeBox.Web/Data/DatabaseInitializer.cs  ·  lines 19–55
+  │   19  public static async Task InitializeAsync(IServiceProvider services, CancellationToken ct = default)
+  │   20  {
+  │   21      await using var scope = services.CreateAsyncScope();
+  │   22      var sp = scope.ServiceProvider;
+  │   23      var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger(nameof(DatabaseInitializer));
+  │   24      var db = sp.GetRequiredService<ApplicationDbContext>();
+  │   25  
+  │   26      await db.Database.MigrateAsync(ct);
+  │   27  
+  │   28      var demoUserId = await EnsureDemoUserAsync(sp.GetRequiredService<UserManager<ApplicationUser>>());
+  │   29  
+  │   30      if (!await db.Recipes.IgnoreQueryFilters().AnyAsync(ct))
+  │   31      {
+  │   32          var now = TimeProvider.System.GetUtcNow();
+  │   33          var recipes = SeedData.Recipes();
+  │   34          for (var i = 0; i < recipes.Count; i++)
+  │   35          {
+  │   36              recipes[i].AuthorId = demoUserId;
+  │   37              recipes[i].CreatedAt = recipes[i].UpdatedAt = now.AddHours(-i);
+  │   38          }
+  │   39          db.Recipes.AddRange(recipes);
+  │   40          await db.SaveChangesAsync(ct);
+  │   41          logger.LogInformation("Seeded {Count} recipes", recipes.Count);
+  │   42      }
+  │   43  
+  │   44      // Backfill: any recipe without an embedding gets one (e.g. after swapping generators).
+  │   45      var embedder = sp.GetRequiredService<IEmbeddingGenerator<string, Embedding<float>>>();
+  │   46      var missing = await db.Recipes.IgnoreQueryFilters().Where(r => r.Embedding == null).ToListAsync(ct);
+  │   47      if (missing.Count > 0)
+  │   48      {
+  │   49          var vectors = await embedder.GenerateAsync(missing.Select(r => r.EmbeddingText), cancellationToken: ct);
+  │   50          foreach (var (recipe, vector) in missing.Zip(vectors))
+  │   51          {
+  │   52              recipe.Embedding = new SqlVector<float>(vector.Vector);
+  │   53          }
+  │   54          await db.SaveChangesAsync(ct);
+  │   55          logger.LogInformation("Generated embeddings for {Count} recipes", missing.Count);
+  └─
+
+  - `MigrateAsync` creates the LocalDB database on first run and applies any pending migrations; it
+    is safe to call on every start.
+  - A demo user is created with a confirmed email so writes can be tested immediately.
+  - `IgnoreQueryFilters()` (all filters off) is used so that soft-deleted rows also count as
+    “already seeded”.
+  - Backfill: any recipe without an embedding gets one. All texts are sent in one batched
+    `GenerateAsync` call through the AI abstraction. That is what makes swapping embedding models
+    safe: null the column, restart, done.
+
+
+
+####################################################################################################
+8. SEARCH: EMBEDDINGS AND VECTOR SIMILARITY
+####################################################################################################
+
+An embedding is a list of numbers (a vector) that represents a piece of text, such that similar
+texts produce vectors pointing in similar directions. RecipeBox stores one 256-number vector per
+recipe and asks SQL Server to rank recipes by cosine distance to a query vector.
+
+
+8.1 GenerateAsync — the IEmbeddingGenerator contract
+====================================================
+
+  ┌─ src/RecipeBox.Web/Search/HashingEmbeddingGenerator.cs  ·  lines 33–48
+  │   33  public Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(
+  │   34      IEnumerable<string> values,
+  │   35      EmbeddingGenerationOptions? options = null,
+  │   36      CancellationToken cancellationToken = default)
+  │   37  {
+  │   38      var inputs = values as IReadOnlyCollection<string> ?? values.ToList();
+  │   39  
+  │   40      // C# 15 collection-expression arguments: `with(...)` passes constructor arguments
+  │   41      // (here the capacity) while still using collection-expression syntax.
+  │   42      List<Embedding<float>> embeddings = [with(capacity: inputs.Count)];
+  │   43      foreach (var text in inputs)
+  │   44      {
+  │   45          cancellationToken.ThrowIfCancellationRequested();
+  │   46          embeddings.Add(new Embedding<float>(Embed(text)) { ModelId = _metadata.DefaultModelId });
+  │   47      }
+  │   48      return Task.FromResult(new GeneratedEmbeddings<Embedding<float>>(embeddings));
+  └─
+
+  - This is the one method an `IEmbeddingGenerator<string, Embedding<float>>` must implement: many
+    texts in, one embedding per text out.
+  - `[with(capacity: inputs.Count)]` is a collection expression that also passes an argument to the
+    list's constructor, pre-sizing it without falling back to `new List<…>(n)` syntax.
+
+  >> [NEW · C# 15] Collection-expression arguments: `[with(...), elements…]` forwards arguments such
+     as `capacity` or a comparer to the collection's constructor.
+
+  >> [NEW · Microsoft.Extensions.AI] `IEmbeddingGenerator<TInput, TEmbedding>`, the standard .NET
+     abstraction implemented by OpenAI, Azure OpenAI, Ollama and other providers.
+
+
+8.2 Embed — feature hashing
+===========================
+
+  ┌─ src/RecipeBox.Web/Search/HashingEmbeddingGenerator.cs  ·  lines 52–80
+  │   52  internal static float[] Embed(string text)
+  │   53  {
+  │   54      var vector = new float[Recipe.EmbeddingDimensions];
+  │   55  
+  │   56      foreach (Match match in WordPattern().Matches(text.ToLowerInvariant()))
+  │   57      {
+  │   58          var word = Normalize(match.Value);
+  │   59          if (word.Length < 2 || StopWords.Contains(word)) continue;
+  │   60  
+  │   61          Accumulate(vector, word, WordWeight);
+  │   62  
+  │   63          var padded = $"^{word}$";
+  │   64          for (var i = 0; i + 3 <= padded.Length; i++)
+  │   65          {
+  │   66              Accumulate(vector, padded.AsSpan(i, 3), TrigramWeight);
+  │   67          }
+  │   68      }
+  │   69  
+  │   70      var norm = MathF.Sqrt(vector.Sum(v => v * v));
+  │   71      if (norm > 0)
+  │   72      {
+  │   73          for (var i = 0; i < vector.Length; i++) vector[i] /= norm;
+  │   74      }
+  │   75      else
+  │   76      {
+  │   77          // SQL Server cosine distance is undefined for a zero vector; use a fixed unit vector.
+  │   78          vector[0] = 1f;
+  │   79      }
+  │   80      return vector;
+  └─
+
+  - Text is lower-cased and split into words with a source-generated regex. Stop words (“the”,
+    “and”…) are skipped and simple plurals are folded (“tomatoes” → “tomato”).
+  - Each word, and each 3-letter chunk of it (trigram), is hashed into one of 256 buckets. Trigrams
+    make near-spellings overlap.
+  - The vector is scaled to length 1 (L2-normalised) so cosine distance compares direction only. An
+    empty text gets a fixed unit vector, because cosine distance is undefined for a zero vector.
+  - Limitation, stated plainly: this matches shared vocabulary, not meaning. “pasta” will not find
+    “noodles”. It exists so the whole vector pipeline works offline; a real model is a one-line
+    swap.
+
+
+8.3 Hashing helpers
+===================
+
+  ┌─ src/RecipeBox.Web/Search/HashingEmbeddingGenerator.cs  ·  lines 92–114
+  │   92  private static void Accumulate(float[] vector, ReadOnlySpan<char> feature, float weight)
+  │   93  {
+  │   94      var hash = Fnv1a(feature);
+  │   95      var bucket = (int)(hash % (uint)vector.Length);
+  │   96      // A second hash bit picks the sign, so collisions tend to cancel instead of pile up.
+  │   97      var sign = (hash & 0x8000_0000) == 0 ? 1f : -1f;
+  │   98      vector[bucket] += sign * weight;
+  │   99  }
+  │  100  
+  │  101  /// <summary>FNV-1a: stable across processes (unlike string.GetHashCode).</summary>
+  │  102  private static uint Fnv1a(ReadOnlySpan<char> s)
+  │  103  {
+  │  104      var hash = 2166136261u;
+  │  105      foreach (var c in s)
+  │  106      {
+  │  107          hash ^= c;
+  │  108          hash *= 16777619u;
+  │  109      }
+  │  110      return hash;
+  │  111  }
+  │  112  
+  │  113  [GeneratedRegex(@"[\p{L}\p{N}]+")]
+  │  114  private static partial Regex WordPattern();
+  └─
+
+  - A second bit of the hash chooses a sign (+/-), so unrelated features that collide in a bucket
+    tend to cancel rather than add up.
+  - FNV-1a is used instead of `string.GetHashCode()` because the latter is randomized per process.
+    Stored vectors must be reproducible across restarts.
+  - `[GeneratedRegex]` compiles the regular expression at build time.
+
+  >> [NEW · .NET 7] `[GeneratedRegex]` source-generated regular expressions.
+
+
+
+####################################################################################################
+9. THE RECIPES FEATURE
+####################################################################################################
+
+
+9.1 Contracts — one set of rules for API and UI
+===============================================
+
+  ┌─ src/RecipeBox.Web/Recipes/Contracts.cs  ·  lines 51–84
+  │   51  //   * Blazor: [ValidatableType] lets <DataAnnotationsValidator/> validate nested objects and
+  │   52  //     collections too (each ingredient row gets its own messages).
+  │   53  
+  │   54  [ValidatableType]
+  │   55  public sealed class RecipeInput
+  │   56  {
+  │   57      [Required, StringLength(120, MinimumLength = 3)]
+  │   58      public string Title { get; set; } = "";
+  │   59  
+  │   60      [StringLength(500)]
+  │   61      public string Summary { get; set; } = "";
+  │   62  
+  │   63      [Required, StringLength(40)]
+  │   64      public string Cuisine { get; set; } = "";
+  │   65  
+  │   66      public Difficulty Difficulty { get; set; } = Difficulty.Easy;
+  │   67  
+  │   68      [Range(0, 600)]
+  │   69      public int PrepMinutes { get; set; }
+  │   70  
+  │   71      [Range(0, 1440)]
+  │   72      public int CookMinutes { get; set; }
+  │   73  
+  │   74      [Range(1, 100)]
+  │   75      public int Servings { get; set; } = 4;
+  │   76  
+  │   77      [MinLength(1, ErrorMessage = "Add at least one ingredient.")]
+  │   78      public List<IngredientInput> Ingredients { get; set; } = [];
+  │   79  
+  │   80      [MinLength(1, ErrorMessage = "Add at least one step.")]
+  │   81      public List<string> Steps { get; set; } = [];
+  │   82  
+  │   83      [MaxLength(10, ErrorMessage = "Use at most 10 tags.")]
+  │   84      public List<string> Tags { get; set; } = [];
+  └─
+
+  - `RecipeInput` is the write model for both the JSON API and the Blazor editor, so validation
+    rules exist exactly once.
+  - `[ValidatableType]` lets Blazor's `<DataAnnotationsValidator>` walk into nested objects and
+    collections: each `IngredientInput` row is validated and gets its own messages. Previously only
+    top-level properties were validated.
+  - For the Minimal API, `AddValidation()` validates the same attributes automatically because
+    `RecipeInput` is an endpoint parameter.
+
+  >> [NEW · .NET 10] `[ValidatableType]` (Microsoft.Extensions.Validation) for nested and collection
+     validation in Blazor forms.
+
+
+9.2 RecipeService
+=================
+
+
+Constructor and dependencies
+----------------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeService.cs  ·  lines 18–30
+  │   18  public sealed class RecipeService(
+  │   19      IDbContextFactory<ApplicationDbContext> dbFactory,
+  │   20      IEmbeddingGenerator<string, Embedding<float>> embedder,
+  │   21      HybridCache cache,
+  │   22      ActivityFeed feed,
+  │   23      TimeProvider clock)
+  │   24  {
+  │   25      public static readonly ActivitySource Telemetry = new("RecipeBox");
+  │   26  
+  │   27      private const string CacheTag = "recipes";
+  │   28  
+  │   29      /// <summary>Cosine distance above which a vector-search hit is treated as unrelated.</summary>
+  │   30      internal const double MaxSearchDistance = 0.92;
+  └─
+
+A primary constructor (C# 12) declares the dependencies inline; they are available throughout the
+class as parameters. `ActivitySource Telemetry` creates custom spans (for example `recipes.search`)
+that appear in the Aspire dashboard next to the SQL spans.
+
+
+Semantic search with VECTOR_DISTANCE
+------------------------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeService.cs  ·  lines 64–80
+  │   64  // Semantic search: embed the query text, then let SQL Server 2025 rank rows with
+  │   65  // VECTOR_DISTANCE('cosine', ...) over the native vector column.
+  │   66  var probe = await EmbedAsync(query.Text, ct);
+  │   67  var hits = await recipes
+  │   68      .Where(r => r.Embedding != null)
+  │   69      .Select(r => new
+  │   70      {
+  │   71          Recipe = new RecipeSummaryDto(r.Id, r.Title, r.Summary, r.Cuisine, r.Difficulty,
+  │   72              r.PrepMinutes + r.CookMinutes, r.Tags, null),
+  │   73          Distance = EF.Functions.VectorDistance("cosine", r.Embedding!.Value, probe),
+  │   74      })
+  │   75      .Where(x => x.Distance < MaxSearchDistance)
+  │   76      .OrderBy(x => x.Distance)
+  │   77      .Take(take)
+  │   78      .ToListAsync(ct);
+  │   79  
+  │   80  return [.. hits.Select(h => h.Recipe with { Match = Math.Round(1 - h.Distance, 3) })];
+  └─
+
+  - The query text is embedded with the same generator used for recipes, so both vectors live in the
+    same space.
+  - `EF.Functions.VectorDistance("cosine", r.Embedding!.Value, probe)` is translated by EF Core to
+    SQL Server's `VECTOR_DISTANCE('cosine', …)`. Ranking happens inside the database, and only the
+    top rows travel back.
+  - `.Value` is required because `SqlVector<float>?` is a nullable struct.
+  - Distance (0 = identical, 2 = opposite) is turned into a friendly `Match` score (1 − distance)
+    with a `with` expression on the record.
+
+  >> [NEW · EF Core 10 + SQL Server 2025] `EF.Functions.VectorDistance` translated to
+     `VECTOR_DISTANCE` for vector similarity search.
+
+
+Loading one recipe with LeftJoin
+--------------------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeService.cs  ·  lines 83–93
+  │   83  public async Task<RecipeDto?> GetAsync(int id, CancellationToken ct = default)
+  │   84  {
+  │   85      await using var db = await dbFactory.CreateDbContextAsync(ct);
+  │   86  
+  │   87      // .NET 10 LINQ LeftJoin operator, translated by EF Core to a SQL LEFT JOIN.
+  │   88      var row = await db.Recipes.AsNoTracking()
+  │   89          .Where(r => r.Id == id)
+  │   90          .LeftJoin(db.Users, r => r.AuthorId, u => u.Id, (r, u) => new { Recipe = r, AuthorName = u == null ? null : u.UserName })
+  │   91          .FirstOrDefaultAsync(ct);
+  │   92  
+  │   93      return row is null ? null : ToDto(row.Recipe, row.AuthorName);
+  └─
+
+`LeftJoin` is a first-class LINQ operator: keep every recipe and attach the author if one exists.
+Before, the same query needed the awkward `GroupJoin` + `SelectMany` + `DefaultIfEmpty` pattern. EF
+Core translates it to a SQL `LEFT JOIN`.
+
+  >> [NEW · .NET 10 / EF Core 10] `LeftJoin` (and `RightJoin`) LINQ operators.
+
+
+Similar recipes, cached
+-----------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeService.cs  ·  lines 97–124
+  │   97  public async Task<IReadOnlyList<RecipeSummaryDto>> SimilarAsync(int id, int take = 4, CancellationToken ct = default)
+  │   98  {
+  │   99      return await cache.GetOrCreateAsync(
+  │  100          $"recipes:similar:{id}:{take}",
+  │  101          async token =>
+  │  102          {
+  │  103              await using var db = await dbFactory.CreateDbContextAsync(token);
+  │  104              var source = await db.Recipes.AsNoTracking()
+  │  105                  .Where(r => r.Id == id)
+  │  106                  .Select(r => r.Embedding)
+  │  107                  .FirstOrDefaultAsync(token);
+  │  108              if (source is null) return (IReadOnlyList<RecipeSummaryDto>)[];
+  │  109  
+  │  110              var hits = await db.Recipes.AsNoTracking()
+  │  111                  .Where(r => r.Id != id && r.Embedding != null)
+  │  112                  .Select(r => new
+  │  113                  {
+  │  114                      Recipe = new RecipeSummaryDto(r.Id, r.Title, r.Summary, r.Cuisine, r.Difficulty,
+  │  115                          r.PrepMinutes + r.CookMinutes, r.Tags, null),
+  │  116                      Distance = EF.Functions.VectorDistance("cosine", r.Embedding!.Value, source.Value),
+  │  117                  })
+  │  118                  .OrderBy(x => x.Distance)
+  │  119                  .Take(take)
+  │  120                  .ToListAsync(token);
+  │  121              return [.. hits.Select(h => h.Recipe with { Match = Math.Round(1 - h.Distance, 3) })];
+  │  122          },
+  │  123          tags: [CacheTag],
+  │  124          cancellationToken: ct);
+  └─
+
+  - `cache.GetOrCreateAsync(key, factory, tags: …)` returns the cached result or runs the factory
+    once, even under concurrent requests.
+  - The nearest-neighbour query reuses the recipe's own stored embedding as the probe.
+  - The entry is tagged `recipes`; every write calls `RemoveByTagAsync("recipes")`, which
+    invalidates all related entries at once.
+
+
+Tag statistics from inside a JSON column
+----------------------------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeService.cs  ·  lines 138–149
+  │  138  // Aggregating inside a JSON array column. EF can't translate GroupBy over a
+  │  139  // SelectMany'd primitive collection, so this drops to SQL: SqlQuery<T> maps raw
+  │  140  // SQL to an unmapped type, and the interpolated string is still parameterized.
+  │  141  const int maxTags = 12;
+  │  142  var topTags = await db.Database.SqlQuery<TagCount>($"""
+  │  143      SELECT TOP ({maxTags}) t.[value] AS [Tag], COUNT(*) AS [Count]
+  │  144      FROM [Recipes] AS r
+  │  145      CROSS APPLY OPENJSON(r.[Tags]) AS t
+  │  146      WHERE r.[IsDeleted] = 0
+  │  147      GROUP BY t.[value]
+  │  148      ORDER BY COUNT(*) DESC, t.[value]
+  │  149      """).ToListAsync(token);
+  └─
+
+  - EF Core cannot translate `GroupBy` over a flattened JSON primitive collection, so this query
+    uses raw SQL.
+  - `Database.SqlQuery<TagCount>` maps raw SQL results to a type that is not an entity.
+  - `CROSS APPLY OPENJSON(r.[Tags])` expands each JSON array into rows, and `GROUP BY` counts them.
+  - The C# raw string literal (`$"""…"""`) keeps the SQL readable, and the interpolated value
+    becomes a SQL parameter, not concatenated text, so it is safe from injection.
+
+
+The trash: switching off one named filter
+-----------------------------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeService.cs  ·  lines 165–174
+  │  165  public async Task<IReadOnlyList<RecipeSummaryDto>> GetTrashAsync(string userId, CancellationToken ct = default)
+  │  166  {
+  │  167      await using var db = await dbFactory.CreateDbContextAsync(ct);
+  │  168      return await db.Recipes.AsNoTracking()
+  │  169          .IgnoreQueryFilters([ApplicationDbContext.SoftDeleteFilter])
+  │  170          .Where(r => r.IsDeleted && r.AuthorId == userId)
+  │  171          .OrderByDescending(r => r.UpdatedAt)
+  │  172          .Select(r => new RecipeSummaryDto(r.Id, r.Title, r.Summary, r.Cuisine, r.Difficulty,
+  │  173              r.PrepMinutes + r.CookMinutes, r.Tags, null))
+  │  174          .ToListAsync(ct);
+  └─
+
+`IgnoreQueryFilters([ApplicationDbContext.SoftDeleteFilter])` disables only the soft-delete filter
+for this query. If a second filter is added later (for example multi-tenancy), it stays active.
+
+
+Creating a recipe and returning a union
+---------------------------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeService.cs  ·  lines 179–201
+  │  179  public async Task<SaveOutcome> CreateAsync(RecipeInput input, string userId, CancellationToken ct = default)
+  │  180  {
+  │  181      using var span = Telemetry.StartActivity("recipes.create");
+  │  182      await using var db = await dbFactory.CreateDbContextAsync(ct);
+  │  183  
+  │  184      if (await TitleTakenAsync(db, input.Title, exceptId: null, ct))
+  │  185      {
+  │  186          return new DuplicateTitle(input.Title.Trim());
+  │  187      }
+  │  188  
+  │  189      var now = clock.GetUtcNow();
+  │  190      var recipe = new Recipe { Title = input.Title, AuthorId = userId, CreatedAt = now, UpdatedAt = now };
+  │  191      Apply(recipe, input);
+  │  192      recipe.Embedding = await EmbedAsync(recipe.EmbeddingText, ct);
+  │  193      db.Recipes.Add(recipe);
+  │  194  
+  │  195      if (!await TrySaveAsync(db, ct))
+  │  196      {
+  │  197          return new DuplicateTitle(recipe.Title);
+  │  198      }
+  │  199  
+  │  200      await AfterWriteAsync(ActivityKind.Created, recipe, userId, ct);
+  │  201      return new Saved((await GetAsync(recipe.Id, ct))!);
+  └─
+
+  - The method returns `SaveOutcome`; each `return` statement yields one case of the union, with no
+    exceptions used for expected situations.
+  - The title check is optimistic. `TrySaveAsync` also catches the unique-index violation (SQL
+    errors 2601/2627) in case two users race for the same title.
+  - After saving: invalidate the cache and publish a `Created` activity to the live feed.
+
+
+Soft delete with ExecuteUpdateAsync
+-----------------------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeService.cs  ·  lines 228–242
+  │  228  public async Task<DeleteOutcome> DeleteAsync(int id, string userId, CancellationToken ct = default)
+  │  229  {
+  │  230      await using var db = await dbFactory.CreateDbContextAsync(ct);
+  │  231      var owner = await db.Recipes.Where(r => r.Id == id).Select(r => new { r.AuthorId, r.Title }).FirstOrDefaultAsync(ct);
+  │  232      if (owner is null) return new RecipeNotFound(id);
+  │  233      if (owner.AuthorId != userId) return new NotOwner(id);
+  │  234  
+  │  235      // Soft delete as a single set-based UPDATE (no entity is loaded).
+  │  236      var now = clock.GetUtcNow();
+  │  237      await db.Recipes.Where(r => r.Id == id)
+  │  238          .ExecuteUpdateAsync(s => s.SetProperty(r => r.IsDeleted, true).SetProperty(r => r.UpdatedAt, now), ct);
+  │  239  
+  │  240      await cache.RemoveByTagAsync(CacheTag, ct);
+  │  241      feed.Publish(new RecipeActivity(ActivityKind.Deleted, id, owner.Title, await UserNameAsync(db, userId, ct), now));
+  │  242      return new Deleted(id);
+  └─
+
+Ownership is checked with a tiny projection, then `ExecuteUpdateAsync` issues one `UPDATE … SET
+IsDeleted = 1` directly in SQL. No entity is loaded or tracked.
+
+
+Atomic view counter
+-------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeService.cs  ·  lines 261–271
+  │  261  public async Task RecordViewAsync(int id, CancellationToken ct = default)
+  │  262  {
+  │  263      await using var db = await dbFactory.CreateDbContextAsync(ct);
+  │  264  
+  │  265      // EF Core 10: ExecuteUpdateAsync accepts a regular (statement) lambda, so setters can be
+  │  266      // added conditionally. Here it's a single atomic `SET ViewCount = ViewCount + 1`.
+  │  267      var affected = await db.Recipes.Where(r => r.Id == id)
+  │  268          .ExecuteUpdateAsync(setters =>
+  │  269          {
+  │  270              setters.SetProperty(r => r.ViewCount, r => r.ViewCount + 1);
+  │  271          }, ct);
+  └─
+
+`ExecuteUpdateAsync` accepts an ordinary statement lambda (with braces), so setters can be added
+conditionally with `if` statements. Previously the setters had to be one expression-tree chain. The
+result is a single atomic `SET ViewCount = ViewCount + 1`: concurrent views never lose increments.
+
+  >> [NEW · EF Core 10] `ExecuteUpdateAsync` with a regular (non-expression) lambda.
+
+
+Embedding and safe saving
+-------------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeService.cs  ·  lines 282–286
+  │  282  internal async Task<SqlVector<float>> EmbedAsync(string text, CancellationToken ct)
+  │  283  {
+  │  284      using var span = Telemetry.StartActivity("recipes.embed");
+  │  285      var vector = await embedder.GenerateVectorAsync(text, cancellationToken: ct);
+  │  286      return new SqlVector<float>(vector);
+  └─
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeService.cs  ·  lines 313–323
+  │  313  /// <summary>Saves, translating a unique-index race (SQL errors 2601/2627) into <c>false</c>.</summary>
+  │  314  private static async Task<bool> TrySaveAsync(ApplicationDbContext db, CancellationToken ct)
+  │  315  {
+  │  316      try
+  │  317      {
+  │  318          await db.SaveChangesAsync(ct);
+  │  319          return true;
+  │  320      }
+  │  321      catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
+  │  322      {
+  │  323          return false;
+  └─
+
+  - `GenerateVectorAsync` is a Microsoft.Extensions.AI convenience method for a single text; it
+    returns `ReadOnlyMemory<float>`, which `SqlVector<float>` wraps.
+  - The exception filter `when (ex.InnerException is SqlException { Number: 2601 or 2627 })` uses a
+    property pattern with an `or` pattern to catch only duplicate-key errors.
+
+
+9.3 ActivityFeed — live updates
+===============================
+
+  ┌─ src/RecipeBox.Web/Recipes/ActivityFeed.cs  ·  lines 19–60
+  │   19  private readonly Lock _gate = new();   // .NET 9 System.Threading.Lock
+  │   20  private readonly LinkedList<RecipeActivity> _history = new();
+  │   21  private readonly List<Channel<RecipeActivity>> _subscribers = [];
+  │   22  
+  │   23  public IReadOnlyList<RecipeActivity> Recent
+  │   24  {
+  │   25      get { lock (_gate) return [.. _history]; }
+  │   26  }
+  │   27  
+  │   28  public void Publish(RecipeActivity activity)
+  │   29  {
+  │   30      Channel<RecipeActivity>[] targets;
+  │   31      lock (_gate)
+  │   32      {
+  │   33          _history.AddFirst(activity);
+  │   34          if (_history.Count > HistorySize) _history.RemoveLast();
+  │   35          targets = [.. _subscribers];
+  │   36      }
+  │   37      foreach (var channel in targets)
+  │   38      {
+  │   39          channel.Writer.TryWrite(activity);   // bounded + DropOldest: a slow reader never blocks writers
+  │   40      }
+  │   41  }
+  │   42  
+  │   43  public async IAsyncEnumerable<RecipeActivity> SubscribeAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+  │   44  {
+  │   45      var channel = Channel.CreateBounded<RecipeActivity>(new BoundedChannelOptions(100)
+  │   46      {
+  │   47          FullMode = BoundedChannelFullMode.DropOldest,
+  │   48          SingleReader = true,
+  │   49      });
+  │   50      lock (_gate) _subscribers.Add(channel);
+  │   51      try
+  │   52      {
+  │   53          await foreach (var item in channel.Reader.ReadAllAsync(cancellationToken))
+  │   54          {
+  │   55              yield return item;
+  │   56          }
+  │   57      }
+  │   58      finally
+  │   59      {
+  │   60          lock (_gate) _subscribers.Remove(channel);
+  └─
+
+  - `System.Threading.Lock` is a dedicated lock type. The C# `lock` statement recognises it and uses
+    its faster `EnterScope` path instead of `Monitor`.
+  - Each subscriber gets a bounded channel with `DropOldest`: a slow reader loses old events instead
+    of blocking publishers or growing memory without limit.
+  - `SubscribeAsync` is an async iterator (`IAsyncEnumerable`). `[EnumeratorCancellation]` connects
+    the caller's cancellation token, and `finally` unsubscribes when the client disconnects.
+  - Scope: this is in-process only. Several app instances would need a shared backplane (Redis,
+    Azure SignalR).
+
+  >> [NEW · .NET 9 / C# 13] `System.Threading.Lock` and `lock` statement support for it.
+
+
+9.4 RecipeEndpoints — the Minimal API
+=====================================
+
+
+Route group and search endpoint
+-------------------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeEndpoints.cs  ·  lines 17–24
+  │   17  var api = app.MapGroup("/api").WithTags("Recipes");
+  │   18  
+  │   19  api.MapGet("/recipes", async (RecipeService recipes, string? q, string? tag, string? cuisine, int? take, CancellationToken ct) =>
+  │   20          TypedResults.Ok(await recipes.SearchAsync(new RecipeQuery(q, tag, cuisine, take ?? 24), ct)))
+  │   21      .WithName("SearchRecipes")
+  │   22      .WithSummary("List or semantically search recipes")
+  │   23      .WithDescription("Without `q` returns the newest recipes. With `q` ranks recipes by vector similarity " +
+  │   24                       "(SQL Server 2025 `VECTOR_DISTANCE`) and includes a `match` score.");
+  └─
+
+`MapGroup` shares a prefix and metadata (here the OpenAPI tag) across endpoints. Query-string
+parameters (`q`, `tag`, `cuisine`, `take`) bind directly to lambda parameters.
+`WithSummary`/`WithDescription` flow into the OpenAPI document and the Scalar UI.
+
+
+Typed results
+-------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeEndpoints.cs  ·  lines 26–28
+  │   26  api.MapGet("/recipes/{id:int}", async Task<Results<Ok<RecipeDto>, NotFound>> (int id, RecipeService recipes, CancellationToken ct) =>
+  │   27          await recipes.GetAsync(id, ct) is { } recipe ? TypedResults.Ok(recipe) : TypedResults.NotFound())
+  │   28      .WithName("GetRecipe");
+  └─
+
+`Results<Ok<RecipeDto>, NotFound>` declares every possible response in the signature. The compiler
+checks the handler, and OpenAPI documents both the 200 and the 404 without extra attributes.
+
+
+Server-Sent Events
+------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeEndpoints.cs  ·  lines 38–42
+  │   38  api.MapGet("/activity", (ActivityFeed feed, CancellationToken ct) =>
+  │   39          TypedResults.ServerSentEvents(feed.SubscribeAsync(ct), eventType: "recipe"))
+  │   40      .WithName("ActivityStream")
+  │   41      .WithSummary("Live recipe activity as Server-Sent Events")
+  │   42      .WithDescription("Try: `curl -N http://localhost:5027/api/activity`, then create or view a recipe.");
+  └─
+
+`TypedResults.ServerSentEvents` streams an `IAsyncEnumerable` as `text/event-stream`: each item is
+written as an `event: recipe` / `data: {json}` pair as soon as it is produced. Any HTTP client can
+listen; no SignalR or WebSocket is required.
+
+  >> [NEW · .NET 10] `TypedResults.ServerSentEvents` for streaming Server-Sent Events from Minimal
+     APIs.
+
+
+Authenticated writes
+--------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeEndpoints.cs  ·  lines 44–49
+  │   44  // ---- Writes: cookie-authenticated (sign in through the UI, then call from /scalar) ----
+  │   45  var writes = api.MapGroup("/recipes").RequireAuthorization();
+  │   46  
+  │   47  writes.MapPost("/", async (RecipeInput input, RecipeService recipes, ClaimsPrincipal user, CancellationToken ct) =>
+  │   48          ToHttp(await recipes.CreateAsync(input, user.UserId, ct), created: true))
+  │   49      .WithName("CreateRecipe");
+  └─
+
+  - `RequireAuthorization()` on the group protects every write endpoint at once.
+  - The `RecipeInput` body is validated automatically before the lambda runs (section 5.7). An
+    invalid body never reaches the service.
+  - `user.UserId` is an extension property on `ClaimsPrincipal` (shown below).
+  - For API endpoints, the Identity cookie handler answers 401/403 instead of redirecting to the
+    login page.
+
+  >> [NEW · .NET 10] Cookie authentication returns 401/403 for API endpoints instead of a login
+     redirect.
+
+
+Exhaustive switches over unions
+-------------------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeEndpoints.cs  ·  lines 55–63
+  │   55  writes.MapDelete("/{id:int}", async Task<Results<NoContent, NotFound, ForbidHttpResult>> (int id, RecipeService recipes, ClaimsPrincipal user, CancellationToken ct) =>
+  │   56          await recipes.DeleteAsync(id, user.UserId, ct) switch
+  │   57          {
+  │   58              Deleted => TypedResults.NoContent(),
+  │   59              RecipeNotFound => TypedResults.NotFound(),
+  │   60              NotOwner => TypedResults.Forbid(),
+  │   61          })
+  │   62      .WithName("DeleteRecipe")
+  │   63      .WithSummary("Soft-delete a recipe you own");
+  └─
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeEndpoints.cs  ·  lines 81–94
+  │   81  private static Results<Created<RecipeDto>, Ok<RecipeDto>, NotFound, Conflict<ProblemDetails>, ForbidHttpResult> ToHttp(SaveOutcome outcome, bool created) =>
+  │   82      outcome switch
+  │   83      {
+  │   84          Saved { Recipe: var r } when created => TypedResults.Created($"/api/recipes/{r.Id}", r),
+  │   85          Saved { Recipe: var r } => TypedResults.Ok(r),
+  │   86          RecipeNotFound => TypedResults.NotFound(),
+  │   87          NotOwner => TypedResults.Forbid(),
+  │   88          DuplicateTitle d => TypedResults.Conflict(new ProblemDetails
+  │   89          {
+  │   90              Title = "Duplicate title",
+  │   91              Detail = $"A recipe called '{d.Title}' already exists.",
+  │   92              Status = StatusCodes.Status409Conflict,
+  │   93          }),
+  │   94      };
+  └─
+
+  - Each union case maps to exactly one HTTP result: `Saved` → 201/200, `RecipeNotFound` → 404,
+    `NotOwner` → 403, `DuplicateTitle` → 409 with a ProblemDetails body.
+  - Property patterns (`Saved { Recipe: var r }`) unwrap the case's data, and `when created` picks
+    201 versus 200.
+  - There is no `_ =>` arm. That is deliberate and enforced: a new outcome case cannot be forgotten
+    here.
+
+
+Extension property on ClaimsPrincipal
+-------------------------------------
+
+  ┌─ src/RecipeBox.Web/Recipes/RecipeEndpoints.cs  ·  lines 96–100
+  │   96  extension(ClaimsPrincipal user)
+  │   97  {
+  │   98      /// <summary>The Identity user id. Only valid on endpoints that require authorization.</summary>
+  │   99      public string UserId => user.FindFirstValue(ClaimTypes.NameIdentifier)
+  │  100                              ?? throw new InvalidOperationException("Endpoint requires an authenticated user.");
+  └─
+
+A C# 14 extension property on a framework type: `user.UserId` reads the Identity user id claim and
+fails loudly if it's used on an anonymous endpoint by mistake.
+
+
+
+####################################################################################################
+10. BLAZOR UI
+####################################################################################################
+
+Blazor components are `.razor` files mixing HTML and C#. Each page chooses a render mode. Static SSR
+pages return plain HTML (fast, no connection kept open). Interactive Server pages keep a SignalR
+circuit so clicks run C# on the server.
+
+
+10.1 Routes.razor — routing and Not Found
+=========================================
+
+  ┌─ src/RecipeBox.Web/Components/Routes.razor  ·  lines 2–10
+  │    2  <Router AppAssembly="typeof(Program).Assembly" NotFoundPage="typeof(Pages.NotFound)">
+  │    3      <Found Context="routeData">
+  │    4          <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)">
+  │    5              <NotAuthorized>
+  │    6                  <RedirectToLogin />
+  │    7              </NotAuthorized>
+  │    8          </AuthorizeRouteView>
+  │    9          <FocusOnNavigate RouteData="routeData" Selector="h1" />
+  │   10      </Found>
+  └─
+
+  - `NotFoundPage="typeof(Pages.NotFound)"` designates the component rendered whenever a page calls
+    `NavigationManager.NotFound()` or no route matches.
+  - `AuthorizeRouteView` honours `[Authorize]` on pages and shows `<RedirectToLogin />` to anonymous
+    users.
+
+  >> [NEW · .NET 10] The Router `NotFoundPage` parameter with `NavigationManager.NotFound()`,
+     returning a real 404 status code.
+
+
+10.2 Home — static SSR with streaming
+=====================================
+
+  ┌─ src/RecipeBox.Web/Components/Pages/Home.razor  ·  lines 1–3
+  │    1  @page "/"
+  │    2  @attribute [StreamRendering]
+  │    3  @inject RecipeService Recipes
+  └─
+
+  ┌─ src/RecipeBox.Web/Components/Pages/Home.razor  ·  lines 82–86
+  │   82  @code {
+  │   83      private RecipeStats? stats;
+  │   84  
+  │   85      protected override async Task OnInitializedAsync() => stats = await Recipes.GetStatsAsync();
+  │   86  }
+  └─
+
+`[StreamRendering]` sends the page shell immediately (with “Loading…” tiles), keeps the HTTP
+response open, and streams the updated HTML into the same response once `GetStatsAsync` completes.
+There is no WebSocket and no JavaScript framework involved.
+
+
+10.3 Recipes list — query-string binding and enhanced forms
+===========================================================
+
+  ┌─ src/RecipeBox.Web/Components/Pages/Recipes/Index.razor  ·  lines 12–25
+  │   12  <form method="get" action="recipes" class="search-bar" data-enhance>
+  │   13      <input type="search" name="q" value="@Q" class="form-control" placeholder="Describe what you feel like… e.g. “spicy chickpea curry”" aria-label="Search" />
+  │   14      <select name="cuisine" class="form-select" style="max-width: 180px" aria-label="Cuisine">
+  │   15          <option value="">All cuisines</option>
+  │   16          @foreach (var c in cuisines)
+  │   17          {
+  │   18              <option value="@c" selected="@(c == Cuisine)">@c</option>
+  │   19          }
+  │   20      </select>
+  │   21      @if (!string.IsNullOrEmpty(Tag))
+  │   22      {
+  │   23          <input type="hidden" name="tag" value="@Tag" />
+  │   24      }
+  │   25      <button class="btn btn-dark" type="submit">Search</button>
+  └─
+
+  ┌─ src/RecipeBox.Web/Components/Pages/Recipes/Index.razor  ·  lines 60–73
+  │   60  [SupplyParameterFromQuery(Name = "q")] public string? Q { get; set; }
+  │   61  [SupplyParameterFromQuery] public string? Tag { get; set; }
+  │   62  [SupplyParameterFromQuery] public string? Cuisine { get; set; }
+  │   63  
+  │   64  private IReadOnlyList<RecipeSummaryDto>? results;
+  │   65  private IReadOnlyList<string> cuisines = [];
+  │   66  
+  │   67  private string ClearTagUrl => $"recipes?q={Uri.EscapeDataString(Q ?? "")}&cuisine={Uri.EscapeDataString(Cuisine ?? "")}";
+  │   68  
+  │   69  protected override async Task OnParametersSetAsync()
+  │   70  {
+  │   71      results = null;
+  │   72      cuisines = await Recipes.GetCuisinesAsync();
+  │   73      results = await Recipes.SearchAsync(new RecipeQuery(Q, Tag, Cuisine));
+  └─
+
+  - A plain HTML GET form: results have bookmarkable URLs and work without JavaScript.
+  - `data-enhance` opts the form into enhanced navigation: Blazor fetches the new page in the
+    background and patches the DOM, so there is no full reload.
+  - `[SupplyParameterFromQuery]` binds `?q=…&tag=…&cuisine=…` to properties, and
+    `OnParametersSetAsync` re-runs the search when they change.
+
+
+10.4 Recipe details — NotFound() and ownership
+==============================================
+
+  ┌─ src/RecipeBox.Web/Components/Pages/Recipes/Details.razor  ·  lines 15–19
+  │   15  <AuthorizeView>
+  │   16      @if (context.User.FindFirstValue(ClaimTypes.NameIdentifier) == recipe.AuthorId)
+  │   17      {
+  │   18          <a class="btn btn-outline-dark" href="recipes/@recipe.Id/edit">Edit</a>
+  │   19      }
+  └─
+
+  ┌─ src/RecipeBox.Web/Components/Pages/Recipes/Details.razor  ·  lines 86–96
+  │   86  protected override async Task OnInitializedAsync()
+  │   87  {
+  │   88      await Recipes.RecordViewAsync(Id);
+  │   89      recipe = await Recipes.GetAsync(Id);
+  │   90      if (recipe is null)
+  │   91      {
+  │   92          // .NET 10+: render the Router's NotFoundPage and return a real 404 status code.
+  │   93          Nav.NotFound();
+  │   94          return;
+  │   95      }
+  │   96      similar = await Recipes.SimilarAsync(Id);
+  └─
+
+  - `<AuthorizeView>` exposes the signed-in user as `context`; the Edit button renders only for the
+    recipe's author.
+  - `Nav.NotFound()` renders the Router's NotFoundPage and sets HTTP status 404. Search engines and
+    tests see a real 404, not a 200 page saying “not found”.
+
+
+10.5 Recipe editor — interactive, persistent, validated
+=======================================================
+
+  ┌─ src/RecipeBox.Web/Components/Pages/Recipes/Edit.razor  ·  lines 1–6
+  │    1  @page "/recipes/new"
+  │    2  @page "/recipes/{Id:int}/edit"
+  │    3  @attribute [Authorize]
+  │    4  @rendermode InteractiveServer
+  │    5  @inject RecipeService Recipes
+  │    6  @inject NavigationManager Nav
+  └─
+
+  - Two `@page` routes share one component (create and edit); `Id` is null for new recipes.
+  - `@attribute [Authorize]` requires sign-in. `@rendermode InteractiveServer` makes this page
+    interactive: buttons such as “+ Add ingredient” run C# on the server over SignalR.
+
+  ┌─ src/RecipeBox.Web/Components/Pages/Recipes/Edit.razor  ·  lines 132–137
+  │  132  [CascadingParameter] private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+  │  133  
+  │  134  // .NET 10 declarative persistent component state: serialized during prerender and
+  │  135  // restored when the circuit starts, so OnInitializedAsync doesn't load the recipe again.
+  │  136  [PersistentState] public RecipeInput? Input { get; set; }
+  │  137  [PersistentState] public bool Forbidden { get; set; }
+  └─
+
+  - Interactive pages are prerendered first (HTML is sent immediately), then the circuit starts and
+    the component initializes again. Without help, the recipe would be loaded from the database
+    twice.
+  - `[PersistentState]` serializes the property into the prerendered HTML and restores it when the
+    component becomes interactive, so `OnInitializedAsync` finds `Input` already set and skips the
+    query.
+  - The user is read from the cascading `Task<AuthenticationState>`, which is the pattern the
+    analyzer recommends.
+
+  >> [NEW · .NET 10] Declarative persistent component state with `[PersistentState]`.
+
+  ┌─ src/RecipeBox.Web/Components/Pages/Recipes/Edit.razor  ·  lines 79–95
+  │   79  @foreach (var ingredient in Input.Ingredients)
+  │   80  {
+  │   81      <div class="ingredient-row" @key="ingredient">
+  │   82          <div>
+  │   83              <InputText class="form-control" placeholder="Ingredient" @bind-Value="ingredient.Name" />
+  │   84              <ValidationMessage For="() => ingredient.Name" />
+  │   85          </div>
+  │   86          <div>
+  │   87              <InputNumber class="form-control" placeholder="Qty" @bind-Value="ingredient.Quantity" />
+  │   88              <ValidationMessage For="() => ingredient.Quantity" />
+  │   89          </div>
+  │   90          <InputText class="form-control" placeholder="Unit" @bind-Value="ingredient.Unit" />
+  │   91          <button type="button" class="btn btn-outline-secondary" title="Remove ingredient"
+  │   92                  @onclick="() => Input.Ingredients.Remove(ingredient)">✕</button>
+  │   93      </div>
+  │   94  }
+  │   95  <ValidationMessage For="() => Input.Ingredients" />
+  └─
+
+Each ingredient row binds to an `IngredientInput` object. `@key` keeps the DOM rows stable when rows
+are removed, and each row has its own `<ValidationMessage>`, which works because of
+`[ValidatableType]` (section 9.1).
+
+  ┌─ src/RecipeBox.Web/Components/Pages/Recipes/Edit.razor  ·  lines 183–208
+  │  183  private async Task SaveAsync()
+  │  184  {
+  │  185      if (Input is null || editContext is null) return;
+  │  186  
+  │  187      // Fold the free-text fields back into the model before validating it.
+  │  188      Input.Steps = [.. stepsText.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+  │  189      Input.Tags = [.. tagsText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+  │  190      if (!await editContext.ValidateAsync()) return;   // .NET 11: async validation
+  │  191  
+  │  192      busy = true;
+  │  193      error = null;
+  │  194      try
+  │  195      {
+  │  196          var userId = await CurrentUserIdAsync();
+  │  197          var outcome = IsNew
+  │  198              ? await Recipes.CreateAsync(Input, userId)
+  │  199              : await Recipes.UpdateAsync(Id!.Value, Input, userId);
+  │  200  
+  │  201          // Exhaustive switch over the C# 15 union: no default branch is needed.
+  │  202          error = outcome switch
+  │  203          {
+  │  204              Saved saved => Navigate($"recipes/{saved.Recipe.Id}"),
+  │  205              DuplicateTitle d => $"A recipe called “{d.Title}” already exists. Pick another title.",
+  │  206              NotOwner => "You can only edit recipes you created.",
+  │  207              RecipeNotFound => "This recipe no longer exists.",
+  │  208          };
+  └─
+
+  - Free-text fields (one step per line, comma-separated tags) are folded back into the model, then
+    the whole form is validated with `await editContext.ValidateAsync()`.
+  - The result is a `SaveOutcome` union. The `switch` expression maps every case to either a
+    navigation or an error message, again with no default arm.
+
+  >> [NEW · .NET 11] `EditContext.ValidateAsync()`; the synchronous `Validate()` is now marked
+     obsolete.
+
+
+10.6 Live activity — RendererInfo and async streams
+===================================================
+
+  ┌─ src/RecipeBox.Web/Components/Pages/LiveActivity.razor  ·  lines 52–75
+  │   52  protected override void OnInitialized()
+  │   53  {
+  │   54      items = [.. Feed.Recent];
+  │   55  
+  │   56      // RendererInfo (.NET 9+): subscribe only once the component is actually interactive,
+  │   57      // not during the static prerender pass.
+  │   58      if (RendererInfo.IsInteractive)
+  │   59      {
+  │   60          _ = ListenAsync();
+  │   61      }
+  │   62  }
+  │   63  
+  │   64  private async Task ListenAsync()
+  │   65  {
+  │   66      try
+  │   67      {
+  │   68          await foreach (var activity in Feed.SubscribeAsync(cts.Token))
+  │   69          {
+  │   70              items.Insert(0, activity);
+  │   71              if (items.Count > 50) items.RemoveAt(items.Count - 1);
+  │   72              await InvokeAsync(StateHasChanged);
+  │   73          }
+  │   74      }
+  │   75      catch (OperationCanceledException) { }
+  └─
+
+  - `RendererInfo.IsInteractive` is false during the static prerender pass and true once the circuit
+    is live. The page subscribes to the feed only when it is actually interactive.
+  - `await foreach` consumes the feed's `IAsyncEnumerable`; `InvokeAsync(StateHasChanged)` marshals
+    the re-render back onto the component's synchronization context.
+  - The page is named `LiveActivity` because a component named `Activity` would clash with
+    `System.Diagnostics.Activity` in the template's Error page.
+
+  >> [NEW · .NET 9] `RendererInfo` (and `AssignedRenderMode`) to detect where and how a component is
+     currently rendering.
+
+
+10.7 RecipeCard — a reusable component
+======================================
+
+  ┌─ src/RecipeBox.Web/Components/Shared/RecipeCard.razor  ·  lines 1–25
+  │    1  <a class="recipe-card" href="recipes/@Recipe.Id">
+  │    2      <div class="d-flex justify-content-between align-items-start gap-2">
+  │    3          <h3>@Recipe.Title</h3>
+  │    4          @if (Recipe.Match is { } match)
+  │    5          {
+  │    6              <span class="match" title="Cosine similarity from VECTOR_DISTANCE">@match.ToString("P0")</span>
+  │    7          }
+  │    8      </div>
+  │    9      <div class="summary">@Recipe.Summary</div>
+  │   10      <div class="meta">
+  │   11          <span>@Recipe.Cuisine</span>
+  │   12          <span>@Recipe.Difficulty</span>
+  │   13          <span>@Recipe.TotalMinutes.AsDuration</span>
+  │   14      </div>
+  │   15      <div>
+  │   16          @foreach (var tag in Recipe.Tags)
+  │   17          {
+  │   18              <span class="chip">@tag</span>
+  │   19          }
+  │   20      </div>
+  │   21  </a>
+  │   22  
+  │   23  @code {
+  │   24      [Parameter, EditorRequired] public required RecipeSummaryDto Recipe { get; set; }
+  │   25  }
+  └─
+
+`[EditorRequired]` together with `required` makes the `Recipe` parameter mandatory at compile time.
+The card uses the C# 14 extension property `TotalMinutes.AsDuration` directly in markup.
+
+
+
+####################################################################################################
+11. IDENTITY AND PASSKEYS
+####################################################################################################
+
+The account pages under `Components/Account/` come unmodified from the .NET 11 Blazor template
+(`dotnet new blazor --auth Individual --use-local-db`). They provide registration, login, two-factor
+authentication, external logins and passkeys.
+
+  - A passkey is a WebAuthn credential (Windows Hello, Touch ID, a phone or a security key). The
+    private key never leaves the user's device, so there is no password to phish or leak.
+  - Sign in, open *Account › Passkeys*, and register one. The login page then offers a passkey
+    sign-in button.
+  - Passkeys are stored in the `AspNetUserPasskeys` table created by Identity schema version 3
+    (section 5.5). Its credential data is itself a `json` column.
+  - Demo account: `demo@recipebox.local` / `Demo!Passw0rd`.
+
+
+
+####################################################################################################
+12. TESTS
+####################################################################################################
+
+The test project uses xunit v3 on Microsoft.Testing.Platform. Unit tests cover the embedding
+generator and formatting helpers. Integration tests boot the real app in memory with
+`WebApplicationFactory` against a throwaway LocalDB database, because vector and JSON features
+cannot be faked with an in-memory provider.
+
+
+12.1 The test host
+==================
+
+  ┌─ tests/RecipeBox.Tests/RecipeBoxAppFactory.cs  ·  lines 30–47
+  │   30  protected override void ConfigureWebHost(IWebHostBuilder builder)
+  │   31  {
+  │   32      builder.UseEnvironment("Development");
+  │   33      builder.UseSetting("ConnectionStrings:recipebox",
+  │   34          $"Server=(localdb)\\MSSQLLocalDB;Database={_databaseName};Trusted_Connection=True;MultipleActiveResultSets=true;TrustServerCertificate=True");
+  │   35  
+  │   36      builder.ConfigureLogging(logging => logging.SetMinimumLevel(LogLevel.Warning));
+  │   37  
+  │   38      builder.ConfigureTestServices(services =>
+  │   39      {
+  │   40          // Tests authenticate with a header instead of a cookie: "X-Test-User: <user id>".
+  │   41          services.AddAuthentication()
+  │   42              .AddScheme<AuthenticationSchemeOptions, HeaderAuthHandler>(HeaderAuthHandler.Scheme, _ => { });
+  │   43          services.AddAuthorizationBuilder()
+  │   44              .SetDefaultPolicy(new AuthorizationPolicyBuilder(HeaderAuthHandler.Scheme, IdentityConstants.ApplicationScheme)
+  │   45                  .RequireAuthenticatedUser()
+  │   46                  .Build());
+  │   47      });
+  └─
+
+  - Each fixture gets a unique database name (`RecipeBox_Tests_<guid>`), and `DisposeAsync` drops it
+    with `EnsureDeletedAsync`.
+  - A header-based test authentication scheme replaces cookies: a request carrying `X-Test-User:
+    <id>` is treated as signed in as that user. The default authorization policy accepts either
+    scheme.
+
+  ┌─ tests/RecipeBox.Tests/RecipeBoxAppFactory.cs  ·  lines 79–86
+  │   79  protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+  │   80  {
+  │   81      if (!Request.Headers.TryGetValue(UserHeader, out var userId) || string.IsNullOrEmpty(userId))
+  │   82      {
+  │   83          return Task.FromResult(AuthenticateResult.NoResult());
+  │   84      }
+  │   85      var identity = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId!), new Claim(ClaimTypes.Name, userId!)], Scheme);
+  │   86      return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme)));
+  └─
+
+
+12.2 Example tests
+==================
+
+  ┌─ tests/RecipeBox.Tests/RecipeApiTests.cs  ·  lines 36–43
+  │   36  public async Task Semantic_search_ranks_the_best_match_first_using_sql_server_vectors()
+  │   37  {
+  │   38      var hits = await app.CreateClientAs(null).GetFromJsonAsync<List<RecipeSummaryDto>>("/api/recipes?q=tomato%20soup", Json, Ct);
+  │   39  
+  │   40      Assert.NotNull(hits);
+  │   41      Assert.Equal("Creamy Tomato Basil Soup", hits[0].Title);
+  │   42      Assert.All(hits, h => Assert.NotNull(h.Match));
+  │   43      Assert.Equal(hits.OrderByDescending(h => h.Match).Select(h => h.Id), hits.Select(h => h.Id));
+  └─
+
+This proves the full vector pipeline end to end: HTTP → endpoint → service → embedding → SQL Server
+`VECTOR_DISTANCE` → ranked JSON.
+
+  ┌─ tests/RecipeBox.Tests/RecipeApiTests.cs  ·  lines 162–174
+  │  162  var viewer = Task.Run(async () =>
+  │  163  {
+  │  164      var browser = app.CreateClientAs(null);
+  │  165      while (!cts.IsCancellationRequested)
+  │  166      {
+  │  167          await browser.GetAsync("/recipes/2", cts.Token);
+  │  168          await Task.Delay(250, cts.Token);
+  │  169      }
+  │  170  }, cts.Token);
+  │  171  
+  │  172  using var response = await client.GetAsync("/api/activity", HttpCompletionOption.ResponseHeadersRead, cts.Token);
+  │  173  Assert.Equal("text/event-stream", response.Content.Headers.ContentType?.MediaType);
+  │  174  using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cts.Token));
+  └─
+
+The in-memory test server returns SSE response headers only when the first event is written, so
+views are generated before connecting. Otherwise the test would wait forever for headers that need
+an event that has not been triggered yet.
+
+  ┌─ tests/RecipeBox.Tests/EmbeddingTests.cs  ·  lines 34–40
+  │   34  public void Plurals_and_shared_words_score_closer_than_unrelated_text()
+  │   35  {
+  │   36      var query = HashingEmbeddingGenerator.Embed("tomatoes");
+  │   37      var related = HashingEmbeddingGenerator.Embed("roasted tomato soup");
+  │   38      var unrelated = HashingEmbeddingGenerator.Embed("dark chocolate brownies");
+  │   39  
+  │   40      Assert.True(Cosine(query, related) > Cosine(query, unrelated) + 0.1f);
+  └─
+
+`TestContext.Current.CancellationToken` (xunit v3) is passed to every async call in the tests so a
+cancelled test run stops promptly.
+
+
+
+####################################################################################################
+13. INDEX OF NEW FEATURES USED
+####################################################################################################
+
+Each feature below is used in the running application. Version is the release that introduced it.
+
+Feature                           | Introduced in     | Where it's used
+----------------------------------+-------------------+------------------------------------------
+Union types                       | C# 15             | Domain/Outcomes.cs; switches in
+                                  |                   | RecipeEndpoints and Edit.razor
+Collection-expression arguments   | C# 15             | Search/HashingEmbeddingGenerator.cs
+`[with(...)]`                     |                   |
+Extension members (extension      | C# 14             | Domain/RecipeExtensions.cs;
+properties)                       |                   | ClaimsPrincipal.UserId
+`field` keyword                   | C# 14             | Domain/Recipe.cs (Title, Summary,
+                                  |                   | Cuisine)
+`System.Threading.Lock` + lock    | .NET 9 / C# 13    | Recipes/ActivityFeed.cs
+statement                         |                   |
+Primary constructors, collection  | C# 12             | Throughout
+expressions                       |                   |
+`EditContext.ValidateAsync`       | .NET 11           | Edit.razor
+OpenAPI 3.2 output                | ASP.NET Core 11   | /openapi/v1.json
+Built-in Minimal API validation   | .NET 10           | Program.cs; POST/PUT /api/recipes
+(`AddValidation`)                 |                   |
+`[ValidatableType]` nested        | .NET 10           | Recipes/Contracts.cs; Edit.razor
+validation                        |                   |
+`TypedResults.ServerSentEvents`   | .NET 10           | GET /api/activity
+`NavigationManager.NotFound()` +  | .NET 10           | Routes.razor; Details.razor; Edit.razor
+`NotFoundPage`                    |                   |
+`[PersistentState]`               | .NET 10           | Edit.razor
+Passkeys in Identity (schema v3)  | .NET 10           | Program.cs; Components/Account
+API-aware cookie auth (401/403,   | .NET 10           | All /api write endpoints
+no redirect)                      |                   |
+LINQ `LeftJoin`                   | .NET 10 / EF Core | RecipeService.GetAsync
+                                  | 10                |
+Complex collections mapped to     | EF Core 10        | ApplicationDbContext (Ingredients)
+JSON                              |                   |
+Named query filters               | EF Core 10        | SoftDelete filter; trash and restore
+`ExecuteUpdateAsync` with         | EF Core 10        | RecipeService.RecordViewAsync
+statement lambda                  |                   |
+`VectorDistance` /                | EF Core 10        | Search and similar recipes
+`SqlVector<float>`                |                   |
+Native `vector` type +            | SQL Server 2025   | Recipes.Embedding
+`VECTOR_DISTANCE`                 |                   |
+Native `json` type                | SQL Server 2025   | Ingredients, Steps, Tags, passkey data
+`dotnet test` on                  | .NET 10 SDK       | global.json; test project
+Microsoft.Testing.Platform        |                   |
+HybridCache                       | .NET 9            | Stats and similar-recipes caching
+Built-in OpenAPI generation       | .NET 9            | Program.cs; /openapi/v1.json
+`MapStaticAssets`                 | .NET 9            | Program.cs
+`RendererInfo`                    | .NET 9            | LiveActivity.razor
+`.slnx` solution format           | .NET 9 SDK        | RecipeBox.slnx
+Aspire AppHost with               | Aspire 17         | src/RecipeBox.AppHost
+`AddDotnetProject`                |                   |
+`IEmbeddingGenerator` abstraction | Microsoft.Extensions.AI | Search/HashingEmbeddingGenerator.cs
+Blazor Web App model (static SSR, | .NET 8            | Home.razor; Recipes/Index.razor
+streaming, enhanced nav)          |                   |
+`TimeProvider`                    | .NET 8            | RecipeService
+
+
+
+####################################################################################################
+14. RUNNING AND REGENERATING
+####################################################################################################
+
+  ┌─ Common commands (run in the RecipeBox folder)
+  │ dotnet tool restore                                               # local dotnet-ef
+  │ dotnet build                                                      # expect 0 warnings
+  │ dotnet test                                                       # 27 tests, real LocalDB
+  │ dotnet run --project src/RecipeBox.Web --launch-profile http      # http://localhost:5027
+  │ dotnet run --project src/RecipeBox.AppHost --launch-profile http  # app + Aspire dashboard
+  │ 
+  │ # Regenerate this guide (.docx and .txt; .pdf via Microsoft Word):
+  │ cd docs/_build && npm install && node build-docs.mjs
+  └─
+
+This document is generated from `docs/_build/content.mjs`, and every code block is read from the
+source at build time. When the code changes, rerun the build. If an excerpt's anchor text no longer
+exists, the build stops and names it, so the guide cannot silently go stale.
