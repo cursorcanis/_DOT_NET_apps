@@ -1,0 +1,8 @@
+{
+  "name": "recipebox-docs-build",
+  "private": true,
+  "type": "module",
+  "description": "Generates RecipeBox code-walkthrough docs (.docx, .txt; .pdf via Word) from the live source.",
+  "scripts": { "build": "node build-docs.mjs" },
+  "dependencies": { "docx": "9.16.2" }
+}

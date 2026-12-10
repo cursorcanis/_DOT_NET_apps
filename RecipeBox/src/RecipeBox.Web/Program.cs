@@ -100,7 +100,7 @@ app.UseAntiforgery();
 
 app.MapStaticAssets();
 
-app.MapOpenApi();                                  // /openapi/v1.json (OpenAPI 3.1)
+app.MapOpenApi();                                  // /openapi/v1.json (OpenAPI 3.2 by default in ASP.NET Core 11)
 app.MapScalarApiReference();                       // /scalar — interactive API explorer
 app.MapRecipeApi();
 app.MapDefaultEndpoints();                         // /health, /alive
