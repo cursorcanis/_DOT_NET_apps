@@ -5,7 +5,7 @@ RECIPEBOX — CODE WALKTHROUGH & NEW-FEATURE GUIDE
 
 Written for developers who know C# and ASP.NET Core basics but have not yet used the newest
 releases.
-Generated 2026-12-10 from the source in RecipeBox/.
+Generated 2026-12-12 from the source in RecipeBox/.
 
 CONTENTS
 --------
@@ -1930,6 +1930,48 @@ are removed, and each row has its own `<ValidationMessage>`, which works because
 The card uses the C# 14 extension property `TotalMinutes.AsDuration` directly in markup.
 
 
+10.8 Trash — static SSR form handling
+=====================================
+
+  ┌─ src/RecipeBox.Web/Components/Pages/Recipes/Trash.razor  ·  lines 43–45
+  │   43  <form method="post" class="ms-auto" @formname="@($"restore-{r.Id}")" @onsubmit="() => RestoreAsync(r.Id)" data-enhance>
+  │   44      <AntiforgeryToken />
+  │   45      <button type="submit" class="btn btn-sm btn-outline-dark">Restore</button>
+  └─
+
+  ┌─ src/RecipeBox.Web/Components/Pages/Recipes/Trash.razor  ·  lines 61–74
+  │   61  private async Task RestoreAsync(int id)
+  │   62  {
+  │   63      var outcome = await Recipes.RestoreAsync(id, await UserIdAsync());
+  │   64  
+  │   65      // Exhaustive switch over the C# 15 union, as in the editor and the API.
+  │   66      (message, restoredId) = outcome switch
+  │   67      {
+  │   68          Saved s => ($"“{s.Recipe.Title}” is back.", s.Recipe.Id),
+  │   69          DuplicateTitle d => ($"Can't restore: a live recipe is already called “{d.Title}”. Rename that one first.", (int?)null),
+  │   70          NotOwner => ("You can only restore recipes you created.", null),
+  │   71          RecipeNotFound => ("That recipe is no longer in the trash.", null),
+  │   72      };
+  │   73  
+  │   74      items = await Recipes.GetTrashAsync(await UserIdAsync());
+  └─
+
+  - This page is not interactive: it has no render mode and no SignalR circuit. Each Restore button
+    is an ordinary HTML form POST.
+  - `@formname` gives each form a unique name (`restore-12`). Blazor writes it into a hidden
+    `_handler` field, and on POST it runs that form's `@onsubmit` handler after `OnInitializedAsync`
+    has loaded the list.
+  - `<AntiforgeryToken />` adds the hidden token that `UseAntiforgery()` checks, and `data-enhance`
+    lets enhanced navigation patch the result into the page without a full reload.
+  - The restore result is a `SaveOutcome` union. The tuple-returning `switch` turns every case into
+    a message, again with no default arm.
+  - Deleting from the editor now lands here, so a soft delete is always visibly undoable.
+    `GetTrashAsync` switches off only the `SoftDelete` named filter (section 9.2).
+
+  >> [NEW · .NET 8] Form handling in static server rendering: `@formname`, `@onsubmit` and
+     `[SupplyParameterFromForm]` work without an interactive circuit.
+
+
 
 ####################################################################################################
 11. IDENTITY AND PASSKEYS
@@ -2090,7 +2132,7 @@ LINQ `LeftJoin`                   | .NET 10 / EF Core | RecipeService.GetAsync
                                   | 10                |
 Complex collections mapped to     | EF Core 10        | ApplicationDbContext (Ingredients)
 JSON                              |                   |
-Named query filters               | EF Core 10        | SoftDelete filter; trash and restore
+Named query filters               | EF Core 10        | SoftDelete filter; Trash page and API
 `ExecuteUpdateAsync` with         | EF Core 10        | RecipeService.RecordViewAsync
 statement lambda                  |                   |
 `VectorDistance` /                | EF Core 10        | Search and similar recipes
@@ -2110,6 +2152,8 @@ Aspire AppHost with               | Aspire 17         | src/RecipeBox.AppHost
 `IEmbeddingGenerator` abstraction | Microsoft.Extensions.AI | Search/HashingEmbeddingGenerator.cs
 Blazor Web App model (static SSR, | .NET 8            | Home.razor; Recipes/Index.razor
 streaming, enhanced nav)          |                   |
+Static SSR form handling          | .NET 8            | Recipes/Trash.razor
+(`@formname`, `@onsubmit`)        |                   |
 `TimeProvider`                    | .NET 8            | RecipeService
 
 
@@ -2121,7 +2165,7 @@ streaming, enhanced nav)          |                   |
   ┌─ Common commands (run in the RecipeBox folder)
   │ dotnet tool restore                                               # local dotnet-ef
   │ dotnet build                                                      # expect 0 warnings
-  │ dotnet test                                                       # 27 tests, real LocalDB
+  │ dotnet test                                                       # 30 tests, real LocalDB
   │ dotnet run --project src/RecipeBox.Web --launch-profile http      # http://localhost:5027
   │ dotnet run --project src/RecipeBox.AppHost --launch-profile http  # app + Aspire dashboard
   │ 

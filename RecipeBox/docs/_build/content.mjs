@@ -512,6 +512,18 @@ Aspire AppHost ──► starts the web app, injects the connection string,
     ex("src/RecipeBox.Web/Components/Shared/RecipeCard.razor", "<a class=\"recipe-card\"", "=}"),
     P("`[EditorRequired]` together with `required` makes the `Recipe` parameter mandatory at compile time. The card uses the C# 14 extension property `TotalMinutes.AsDuration` directly in markup."),
 
+    H2("10.8 Trash — static SSR form handling"),
+    ex("src/RecipeBox.Web/Components/Pages/Recipes/Trash.razor", "<form method=\"post\"", "</form>"),
+    ex("src/RecipeBox.Web/Components/Pages/Recipes/Trash.razor", "private async Task RestoreAsync(int id)", "items = await Recipes.GetTrashAsync"),
+    B(
+      "This page is **not** interactive: it has no render mode and no SignalR circuit. Each Restore button is an ordinary HTML form POST.",
+      "`@formname` gives each form a unique name (`restore-12`). Blazor writes it into a hidden `_handler` field, and on POST it runs that form's `@onsubmit` handler after `OnInitializedAsync` has loaded the list.",
+      "`<AntiforgeryToken />` adds the hidden token that `UseAntiforgery()` checks, and `data-enhance` lets enhanced navigation patch the result into the page without a full reload.",
+      "The restore result is a `SaveOutcome` union. The tuple-returning `switch` turns every case into a message, again with no default arm.",
+      "Deleting from the editor now lands here, so a soft delete is always visibly undoable. `GetTrashAsync` switches off only the `SoftDelete` named filter (section 9.2).",
+    ),
+    NEW(".NET 8", "Form handling in static server rendering: `@formname`, `@onsubmit` and `[SupplyParameterFromForm]` work without an interactive circuit."),
+
     // ------------------------------------------------------------------------------------------
     H1("11. Identity and passkeys"),
     P("The account pages under `Components/Account/` come unmodified from the .NET 11 Blazor template (`dotnet new blazor --auth Individual --use-local-db`). They provide registration, login, two-factor authentication, external logins and **passkeys**."),
@@ -563,7 +575,7 @@ Aspire AppHost ──► starts the web app, injects the connection string,
       ["API-aware cookie auth (401/403, no redirect)", ".NET 10", "All /api write endpoints"],
       ["LINQ `LeftJoin`", ".NET 10 / EF Core 10", "RecipeService.GetAsync"],
       ["Complex collections mapped to JSON", "EF Core 10", "ApplicationDbContext (Ingredients)"],
-      ["Named query filters", "EF Core 10", "SoftDelete filter; trash and restore"],
+      ["Named query filters", "EF Core 10", "SoftDelete filter; Trash page and API"],
       ["`ExecuteUpdateAsync` with statement lambda", "EF Core 10", "RecipeService.RecordViewAsync"],
       ["`VectorDistance` / `SqlVector<float>`", "EF Core 10", "Search and similar recipes"],
       ["Native `vector` type + `VECTOR_DISTANCE`", "SQL Server 2025", "Recipes.Embedding"],
@@ -577,6 +589,7 @@ Aspire AppHost ──► starts the web app, injects the connection string,
       ["Aspire AppHost with `AddDotnetProject`", "Aspire 17", "src/RecipeBox.AppHost"],
       ["`IEmbeddingGenerator` abstraction", "Microsoft.Extensions.AI", "Search/HashingEmbeddingGenerator.cs"],
       ["Blazor Web App model (static SSR, streaming, enhanced nav)", ".NET 8", "Home.razor; Recipes/Index.razor"],
+      ["Static SSR form handling (`@formname`, `@onsubmit`)", ".NET 8", "Recipes/Trash.razor"],
       ["`TimeProvider`", ".NET 8", "RecipeService"],
     ]},
 
@@ -585,7 +598,7 @@ Aspire AppHost ──► starts the web app, injects the connection string,
     { type: "code", file: "(commands)", caption: "Common commands (run in the RecipeBox folder)", code:
 `dotnet tool restore                                               # local dotnet-ef
 dotnet build                                                      # expect 0 warnings
-dotnet test                                                       # 27 tests, real LocalDB
+dotnet test                                                       # 30 tests, real LocalDB
 dotnet run --project src/RecipeBox.Web --launch-profile http      # http://localhost:5027
 dotnet run --project src/RecipeBox.AppHost --launch-profile http  # app + Aspire dashboard
 

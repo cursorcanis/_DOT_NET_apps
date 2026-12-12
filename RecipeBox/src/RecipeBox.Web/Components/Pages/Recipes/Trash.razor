@@ -1,0 +1,80 @@
+@page "/recipes/trash"
+@attribute [Authorize]
+@inject RecipeService Recipes
+
+<PageTitle>Trash · RecipeBox</PageTitle>
+
+@* Static SSR page with server-side form handling. Each Restore button is a real <form> POST:
+   @formname tells Blazor which handler to run, AntiforgeryToken protects it, and data-enhance
+   lets enhanced navigation patch the page in place. There is no SignalR circuit and no
+   JavaScript of our own. *@
+
+<h1>Trash</h1>
+<p class="text-muted">
+    Recipes you deleted. They are hidden everywhere else by the <code>SoftDelete</code> query filter;
+    this page switches off just that filter by name.
+</p>
+
+@if (message is not null)
+{
+    <div class="alert @(restoredId is null ? "alert-warning" : "alert-success")">
+        @message
+        @if (restoredId is { } id)
+        {
+            <a href="recipes/@id" class="alert-link ms-1">Open it</a>
+        }
+    </div>
+}
+
+@if (items.Count == 0)
+{
+    <p>Your trash is empty.</p>
+}
+else
+{
+    <ul class="activity-list">
+        @foreach (var r in items)
+        {
+            <li @key="r.Id">
+                <div>
+                    <strong>@r.Title</strong>
+                    <div class="small text-muted">@r.Cuisine · @r.TotalMinutes.AsDuration</div>
+                </div>
+                <form method="post" class="ms-auto" @formname="@($"restore-{r.Id}")" @onsubmit="() => RestoreAsync(r.Id)" data-enhance>
+                    <AntiforgeryToken />
+                    <button type="submit" class="btn btn-sm btn-outline-dark">Restore</button>
+                </form>
+            </li>
+        }
+    </ul>
+}
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private IReadOnlyList<RecipeSummaryDto> items = [];
+    private string? message;
+    private int? restoredId;
+
+    protected override async Task OnInitializedAsync() => items = await Recipes.GetTrashAsync(await UserIdAsync());
+
+    private async Task RestoreAsync(int id)
+    {
+        var outcome = await Recipes.RestoreAsync(id, await UserIdAsync());
+
+        // Exhaustive switch over the C# 15 union, as in the editor and the API.
+        (message, restoredId) = outcome switch
+        {
+            Saved s => ($"“{s.Recipe.Title}” is back.", s.Recipe.Id),
+            DuplicateTitle d => ($"Can't restore: a live recipe is already called “{d.Title}”. Rename that one first.", (int?)null),
+            NotOwner => ("You can only restore recipes you created.", null),
+            RecipeNotFound => ("That recipe is no longer in the trash.", null),
+        };
+
+        items = await Recipes.GetTrashAsync(await UserIdAsync());
+    }
+
+    private async Task<string> UserIdAsync() =>
+        (await AuthenticationState).User.FindFirstValue(ClaimTypes.NameIdentifier)
+        ?? throw new InvalidOperationException("Not signed in.");
+}

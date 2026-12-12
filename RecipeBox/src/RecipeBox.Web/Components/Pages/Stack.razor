@@ -22,6 +22,7 @@
         <tr><td>Blazor Interactive Server</td><td><a href="recipes/new">Recipe editor</a> and <a href="activity">Live activity</a> (SignalR circuit, <code>RendererInfo.IsInteractive</code>).</td></tr>
         <tr><td>Declarative persistent state</td><td><code>[PersistentState]</code> in <code>Edit.razor</code>: data loaded during prerender is reused once the page is interactive.</td></tr>
         <tr><td>Nested form validation</td><td><code>[ValidatableType]</code> + <code>AddValidation()</code> validate each ingredient row.</td></tr>
+        <tr><td>Static SSR form handling</td><td><a href="recipes/trash">Trash</a>: each Restore button is a plain <code>&lt;form&gt;</code> POST routed by <code>@@formname</code> to an <code>@@onsubmit</code> handler, with no circuit.</td></tr>
         <tr><td>Not Found handling</td><td><code>NavigationManager.NotFound()</code> + <code>Router NotFoundPage</code>. Try <a href="recipes/99999">/recipes/99999</a>.</td></tr>
         <tr><td>Identity with passkeys</td><td>WebAuthn passkeys (Identity schema v3). Sign in and open <em>Account › Passkeys</em>.</td></tr>
         <tr><td>Minimal API validation</td><td>The same DataAnnotations reject bad <code>POST /api/recipes</code> bodies with a 400 <code>ValidationProblem</code>.</td></tr>
@@ -38,7 +39,7 @@
         <tr><td>Native <code>vector</code> type</td><td><code>Recipe.Embedding</code> → <code>vector(256)</code>; ranked with <code>EF.Functions.VectorDistance</code> → <code>VECTOR_DISTANCE('cosine', …)</code>.</td></tr>
         <tr><td>Native <code>json</code> type</td><td>Complex collection <code>Ingredients</code> (<code>ComplexCollection(...).ToJson()</code>) plus primitive collections <code>Steps</code>/<code>Tags</code>; compatibility level 170.</td></tr>
         <tr><td>JSON querying</td><td>Tag filter (<code>Tags.Contains</code> → <code>OPENJSON</code>) and tag counts via <code>Database.SqlQuery&lt;T&gt;</code>.</td></tr>
-        <tr><td>Named query filters</td><td><code>HasQueryFilter("SoftDelete", …)</code>; the trash endpoint turns off just that filter with <code>IgnoreQueryFilters(["SoftDelete"])</code>.</td></tr>
+        <tr><td>Named query filters</td><td><code>HasQueryFilter("SoftDelete", …)</code>; the trash page and API turn off just that filter with <code>IgnoreQueryFilters(["SoftDelete"])</code>.</td></tr>
         <tr><td>LINQ <code>LeftJoin</code></td><td>Recipe → author in <code>RecipeService.GetAsync</code>.</td></tr>
         <tr><td><code>ExecuteUpdateAsync</code> with a statement lambda</td><td>Atomic view counter and soft delete with no entity tracking.</td></tr>
         <tr><td>Embeddings abstraction</td><td><code>IEmbeddingGenerator</code> (Microsoft.Extensions.AI) with an offline feature-hashing implementation; replace it with a real model in one line.</td></tr>

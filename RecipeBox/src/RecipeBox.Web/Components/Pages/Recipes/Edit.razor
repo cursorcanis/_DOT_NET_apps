@@ -218,7 +218,7 @@ else
         var outcome = await Recipes.DeleteAsync(Id!.Value, await CurrentUserIdAsync());
         error = outcome switch
         {
-            Deleted => Navigate("recipes"),
+            Deleted => Navigate("recipes/trash"),
             NotOwner => "You can only delete recipes you created.",
             RecipeNotFound => "This recipe no longer exists.",
         };

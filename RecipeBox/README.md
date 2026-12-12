@@ -41,6 +41,7 @@ On first start the app creates the `RecipeBox` database in LocalDB, applies migr
 - `/recipes?q=spicy chickpea curry`: semantic search ranked by SQL Server `VECTOR_DISTANCE`
 - `/recipes/1`: "More like this" (vector nearest neighbours)
 - `/recipes/new` (signed in): interactive editor with per-row validation
+- `/recipes/trash` (signed in): deleted recipes, restored with a plain form post (no interactive circuit)
 - `/activity` in one tab while you browse in another; or `curl -N http://localhost:5027/api/activity`
 - `/scalar`: interactive API docs; `/openapi/v1.json`
 - `/stack`: every showcased feature and where it lives in the code
@@ -49,7 +50,7 @@ On first start the app creates the `RecipeBox` database in LocalDB, applies migr
 ## Test
 
 ```powershell
-dotnet test          # 27 tests: unit + integration against a throwaway LocalDB database
+dotnet test          # 30 tests: unit + integration against a throwaway LocalDB database
 ```
 
 ## Learn the code

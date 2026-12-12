@@ -8,8 +8,9 @@ verified by compiling and running on the dev machine (2026-12-09); trust it over
 
 ## 0. Resume here (session paused 2026-12-09, evening; continue 2026-12-10)
 
-**Where things stand:** RecipeBox is complete and pushed (`main` @ "Add RecipeBox: .NET 11 / C# 15 full-stack showcase").
-The build has 0 warnings and `dotnet test` passes 27/27. No uncommitted code changes.
+**Where things stand (updated 2026-12-12):** RecipeBox is complete and pushed. The build has 0 warnings and `dotnet test` passes 30/30.
+Since the pause: a code walkthrough (`docs/`, pdf/docx/txt) and the **Trash page** (`/recipes/trash`, the missing UI for the existing trash/restore API).
+The interactive editor was verified in a real browser (create → validation → edit → delete → trash → restore).
 
 **What was in progress:** a design-grilling session (skills: `grilling` and `domain-modeling`, run together as `/grill-with-docs`). It
 works in rounds: each round asks every question whose prerequisites are settled, with a recommended answer, then waits.
@@ -48,10 +49,12 @@ prefer features that are **new in the latest versions** and record them on the `
 
 ## 2. Status
 
-- Done and working: everything in README "Things to try". `dotnet build` has 0 warnings. `dotnet test` passes 27/27.
+- Done and working: everything in README "Things to try". `dotnet build` has 0 warnings. `dotnet test` passes 30/30.
 - Verified manually: the web app standalone (http :5027 / https :7032) and through the Aspire AppHost (dashboard works).
-- Not verified: passkey registration in a real browser (it is template code, untouched), and the Blazor interactive
-  editor driven by a real browser (its server code is covered only indirectly).
+- Verified in a real browser (Chrome, 2026-12-12): sign-in; the interactive editor (add/remove ingredient rows, per-row validation,
+  create, edit with persisted state, in-page delete confirmation); the Trash page restore. No console errors.
+- Not verified: passkey registration (needs a person at Windows Hello or a security key; it is untouched template code).
+- Leftover test data in the local dev database: a recipe "Browser Test Pesto Pasta" (id 13) created during that browser test.
 
 ## 3. Verified environment and versions
 
@@ -89,7 +92,7 @@ RecipeBox/
 │     ├─ Data/                       # ApplicationDbContext, Migrations/, DatabaseInitializer (migrate+seed), SeedData
 │     ├─ Recipes/                    # RecipeService (all reads/writes), RecipeEndpoints (Minimal API), Contracts (DTOs/inputs), ActivityFeed
 │     ├─ Search/                     # HashingEmbeddingGenerator (offline IEmbeddingGenerator)
-│     └─ Components/                 # Blazor: Pages/{Home,Stack,LiveActivity,Recipes/{Index,Details,Edit}}, Shared/RecipeCard, Account/ (Identity template)
+│     └─ Components/                 # Blazor: Pages/{Home,Stack,LiveActivity,Recipes/{Index,Details,Edit,Trash}}, Shared/RecipeCard, Account/ (Identity template)
 ├─ tests/RecipeBox.Tests/            # xunit v3: unit tests + WebApplicationFactory integration tests on real LocalDB
 └─ docs/
    ├─ RecipeBox-Code-Walkthrough.{pdf,docx,txt}   # block-by-block guide + new-feature index (generated)
@@ -131,7 +134,7 @@ RecipeBox/
 ```powershell
 dotnet tool restore
 dotnet build                                                     # expect 0 warnings
-dotnet test                                                      # creates and drops RecipeBox_Tests_<guid> databases
+dotnet test                                                      # 30 tests; creates and drops RecipeBox_Tests_<guid> databases
 dotnet run --project src/RecipeBox.Web --launch-profile http      # http://localhost:5027
 dotnet run --project src/RecipeBox.AppHost --launch-profile http  # Aspire dashboard URL printed in the console
 dotnet ef migrations add <Name> -p src/RecipeBox.Web -o Data/Migrations
@@ -186,8 +189,7 @@ To reset the database: `sqlcmd -S "(localdb)\MSSQLLocalDB" -Q "DROP DATABASE Rec
 
 1. A real embedding model via Ollama or Azure OpenAI behind `IEmbeddingGenerator` (keep the hashing one as the offline fallback).
 2. A **Blazor WebAssembly / Auto** render-mode page, for example an offline-capable shopping list, to show the client side.
-3. A trash/restore UI (the API already exists: `GET /api/recipes/trash`, `POST /api/recipes/{id}/restore`).
-4. Playwright end-to-end tests for the interactive editor and passkey registration.
-5. An optional Docker path: `builder.AddSqlServer(...)` in the AppHost when Docker is running, with LocalDB as the default.
-6. GitHub Actions CI on `windows-latest`. LocalDB may need installing on the runner, or point tests at a SQL container.
-7. A vector index (`CREATE VECTOR INDEX`, DiskANN) once there are enough rows for it to matter.
+3. Playwright end-to-end tests that automate the browser check above (editor, trash) in CI.
+4. An optional Docker path: `builder.AddSqlServer(...)` in the AppHost when Docker is running, with LocalDB as the default.
+5. GitHub Actions CI on `windows-latest`. LocalDB may need installing on the runner, or point tests at a SQL container.
+6. A vector index (`CREATE VECTOR INDEX`, DiskANN) once there are enough rows for it to matter.
